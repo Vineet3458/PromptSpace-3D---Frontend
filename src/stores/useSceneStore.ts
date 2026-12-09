@@ -16,7 +16,9 @@ import {
 } from "../lib/sceneSchema";
 import { createStarterSceneNodes } from "../lib/starterScene";
 import { findCuratedAssetById } from "../lib/assetCatalog";
+import { executeScenePlanActions, type AiAppliedRecord } from "../lib/aiPlanExecutor";
 import { PRIMITIVE_PRESETS, sanitizeTransformPatch } from "../lib/transform";
+import type { ScenePlanResponseDto } from "../types/ai";
 import {
   CAMERA_VIEW_PRESETS,
   cloneSceneCamera,
@@ -89,6 +91,7 @@ interface SceneStoreState {
   lighting: SceneLightingSettings;
   camera: SceneCameraSettings;
   cameraSyncNonce: number;
+  aiHistory: AiAppliedRecord[];
 
   initializeScene: (input: InitializeSceneInput) => void;
   loadRemoteScene: (projectId: string) => Promise<void>;
@@ -120,6 +123,11 @@ interface SceneStoreState {
   setAssetLoadState: (nodeId: string, state: AssetLoadState) => void;
   duplicateNode: (id: string) => string | null;
   deleteNode: (id: string) => boolean;
+  applyAiScenePlan: (
+    prompt: string,
+    planResponse: ScenePlanResponseDto
+  ) => { ok: true; record: AiAppliedRecord } | { ok: false; error: string };
+  revertAiPlan: (planId?: string) => boolean;
 
   saveToLocal: () => { ok: true } | { ok: false; error: string };
   saveScene: () => Promise<
@@ -182,6 +190,7 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
   lighting: cloneSceneLighting(DEFAULT_SCENE_LIGHTING),
   camera: cloneSceneCamera(DEFAULT_SCENE_CAMERA),
   cameraSyncNonce: 0,
+  aiHistory: [],
 
   initializeScene: ({ sceneId, sceneName, starterMode }) => {
     const loaded = loadLocalScene(sceneId);
@@ -204,7 +213,8 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
         syncTarget: "local",
         lastSavedAt: loaded.document.updatedAt,
         storageError: null,
-        recoveryCandidate: hasNewerDraft ? draft : null
+        recoveryCandidate: hasNewerDraft ? draft : null,
+        aiHistory: []
       }));
       return;
     }
@@ -229,7 +239,8 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
           ? `Saved scene data could not be loaded (${loaded.error}). Loaded starter scene instead.`
           : null,
       recoveryCandidate: draft,
-      assetLoadStates: {}
+      assetLoadStates: {},
+      aiHistory: []
     }));
   },
 
@@ -1043,8 +1054,72 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       isDirty: lastSavedAt !== null,
       storageError: null,
       recoveryCandidate: null,
-      assetLoadStates: {}
+      assetLoadStates: {},
+      aiHistory: []
     }));
+  },
+
+  applyAiScenePlan: (prompt, planResponse) => {
+    const state = get();
+    const result = executeScenePlanActions(
+      {
+        sceneName: state.sceneName,
+        starterMode: state.starterMode,
+        selectedId: state.selectedId,
+        nodes: state.nodes,
+        environment: state.environment,
+        lighting: state.lighting,
+        camera: state.camera
+      },
+      prompt,
+      planResponse
+    );
+
+    if (!result.ok) {
+      return result;
+    }
+
+    set((prev) => ({
+      sceneName: result.nextState.sceneName,
+      starterMode: result.nextState.starterMode,
+      selectedId: result.nextState.selectedId,
+      nodes: result.nextState.nodes,
+      environment: result.nextState.environment,
+      lighting: result.nextState.lighting,
+      camera: result.nextState.camera,
+      cameraSyncNonce: prev.cameraSyncNonce + 1,
+      isDirty: true,
+      storageError: null,
+      aiHistory: [result.record, ...prev.aiHistory].slice(0, 20)
+    }));
+
+    return { ok: true, record: result.record };
+  },
+
+  revertAiPlan: (planId) => {
+    const state = get();
+    const targetEntry = state.aiHistory.find((entry) => !entry.reverted);
+    if (!targetEntry) return false;
+    if (planId && targetEntry.planId !== planId) {
+      return false;
+    }
+
+    const snap = targetEntry.snapshotBefore;
+    set((prev) => ({
+      sceneName: snap.sceneName,
+      starterMode: snap.starterMode,
+      selectedId: snap.selectedId,
+      nodes: snap.nodes,
+      environment: cloneSceneEnvironment(snap.environment),
+      lighting: cloneSceneLighting(snap.lighting),
+      camera: cloneSceneCamera(snap.camera),
+      cameraSyncNonce: prev.cameraSyncNonce + 1,
+      isDirty: true,
+      aiHistory: prev.aiHistory.map((entry) =>
+        entry.planId === targetEntry.planId ? { ...entry, reverted: true } : entry
+      )
+    }));
+    return true;
   },
 
   clearStorageError: () => {

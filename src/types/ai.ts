@@ -1,34 +1,55 @@
-import type { PrimitiveKind, Vec3 } from "./scene";
+import type { CameraViewPresetId, KeyLightType, PrimitiveKind, Vec3 } from "./scene";
 
-export type ScenePlanAction =
+export interface AiMaterialPatch {
+  color?: string;
+  roughness?: number;
+  metalness?: number;
+  label?: string;
+}
+
+export interface AiStyleFields {
+  targetNodeId?: string;
+  materialPresetId?: string;
+  material?: AiMaterialPatch;
+  environmentPresetId?: string;
+  backgroundColor?: string;
+  groundColor?: string;
+  fogEnabled?: boolean;
+  keyLightType?: KeyLightType;
+  keyLightColor?: string;
+  keyLightIntensity?: number;
+  ambientIntensity?: number;
+  cameraPreset?: Exclude<CameraViewPresetId, "custom">;
+}
+
+export type AiObjectSpec =
   | {
-      type: "add";
       targetKind: "mesh";
       primitive: PrimitiveKind;
       name?: string;
       position?: Vec3;
       rotation?: Vec3;
       scale?: Vec3;
-      material?: { color?: string; roughness?: number; metalness?: number; label?: string };
+      material?: AiMaterialPatch;
     }
   | {
-      type: "add";
       targetKind: "asset";
       assetId: string;
       name?: string;
       position?: Vec3;
       rotation?: Vec3;
       scale?: Vec3;
-      material?: { color?: string; roughness?: number; metalness?: number; label?: string };
-    }
+      material?: AiMaterialPatch;
+    };
+
+export type ScenePlanAction =
+  | (AiObjectSpec & { type: "add" })
   | {
       type: "create";
       starterMode: "blank" | "sample-room";
       sceneName?: string;
-      items: Array<
-        | { targetKind: "mesh"; primitive: PrimitiveKind; name?: string; position?: Vec3 }
-        | { targetKind: "asset"; assetId: string; name?: string; position?: Vec3 }
-      >;
+      items: AiObjectSpec[];
+      style?: AiStyleFields;
     }
   | {
       type: "edit";
@@ -38,7 +59,7 @@ export type ScenePlanAction =
       rotation?: Vec3;
       scale?: Vec3;
       visible?: boolean;
-      material?: { color?: string; roughness?: number; metalness?: number; label?: string };
+      material?: AiMaterialPatch;
     }
   | {
       type: "remove";
@@ -47,19 +68,10 @@ export type ScenePlanAction =
   | {
       type: "replace";
       targetNodeId: string;
-      replacement:
-        { targetKind: "mesh"; primitive: PrimitiveKind } | { targetKind: "asset"; assetId: string };
+      replacement: AiObjectSpec;
       preserveTransform: boolean;
     }
-  | {
-      type: "style";
-      targetNodeId?: string;
-      materialPresetId?: string;
-      environmentPresetId?: string;
-      keyLightType?: "directional" | "point" | "spot";
-      cameraPreset?: "isometric" | "front" | "side" | "top";
-      fogEnabled?: boolean;
-    };
+  | ({ type: "style" } & AiStyleFields);
 
 export interface ScenePlanResponseDto {
   status: "ready" | "needs_clarification";
@@ -81,5 +93,6 @@ export interface AiStatusDto {
   provider: "local-heuristic" | "ollama";
   ollamaConfigured: boolean;
   ollamaModel: string;
+  ollamaHasApiKey?: boolean;
   supportedActions: string[];
 }

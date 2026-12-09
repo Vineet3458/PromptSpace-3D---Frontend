@@ -1,22 +1,25 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   HelpCircle,
+  History,
   Loader2,
   Send,
   ShieldCheck,
   Sparkles,
+  Undo2,
   X
 } from "lucide-react";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { TextInput } from "../../components/ui/Field";
-import { generateScenePlan } from "../../lib/aiApi";
+import { generateScenePlan, getAiStatus } from "../../lib/aiApi";
 import { ApiClientError } from "../../lib/apiClient";
 import { SAMPLE_PROMPT_SUGGESTIONS } from "../../lib/sampleData";
 import { useSceneStore } from "../../stores/useSceneStore";
-import type { ScenePlanAction, ScenePlanResponseDto } from "../../types/ai";
+import type { AiStatusDto, ScenePlanAction, ScenePlanResponseDto } from "../../types/ai";
 
 interface AiAssistantPanelProps {
   initialPrompt?: string;
@@ -51,11 +54,31 @@ export function AiAssistantPanel({ initialPrompt = "", className = "" }: AiAssis
   const sceneName = useSceneStore((state) => state.sceneName);
   const selectedId = useSceneStore((state) => state.selectedId);
   const nodes = useSceneStore((state) => state.nodes);
+  const aiHistory = useSceneStore((state) => state.aiHistory);
+  const applyAiScenePlan = useSceneStore((state) => state.applyAiScenePlan);
+  const revertAiPlan = useSceneStore((state) => state.revertAiPlan);
 
   const [promptInput, setPromptInput] = useState(initialPrompt);
+  const [submittedPrompt, setSubmittedPrompt] = useState(initialPrompt);
   const [isPlanning, setIsPlanning] = useState(false);
+  const [aiStatus, setAiStatus] = useState<AiStatusDto | null>(null);
   const [planResult, setPlanResult] = useState<ScenePlanResponseDto | null>(null);
   const [planError, setPlanError] = useState<string | null>(null);
+  const [applyFeedback, setApplyFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getAiStatus()
+      .then((status) => {
+        if (!cancelled) setAiStatus(status);
+      })
+      .catch(() => {
+        // Offline or unreachable handled on submit
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   async function handleGeneratePlan() {
     const trimmed = promptInput.trim();
@@ -63,6 +86,8 @@ export function AiAssistantPanel({ initialPrompt = "", className = "" }: AiAssis
 
     setIsPlanning(true);
     setPlanError(null);
+    setApplyFeedback(null);
+    setSubmittedPrompt(trimmed);
     try {
       const response = await generateScenePlan({
         prompt: trimmed,
@@ -84,6 +109,22 @@ export function AiAssistantPanel({ initialPrompt = "", className = "" }: AiAssis
     }
   }
 
+  function handleApplyPlan() {
+    if (!planResult || planResult.status !== "ready") return;
+    const outcome = applyAiScenePlan(submittedPrompt || planResult.summary, planResult);
+    if (!outcome.ok) {
+      setPlanError(outcome.error);
+      return;
+    }
+    setPlanError(null);
+    setApplyFeedback(`Applied: ${outcome.record.changes.join(", ")}`);
+  }
+
+  const latestActiveRecord = aiHistory.find((entry) => !entry.reverted) ?? null;
+  const isCurrentPlanApplied =
+    planResult !== null &&
+    aiHistory.some((entry) => entry.planId === planResult.plan.planId && !entry.reverted);
+
   return (
     <section
       aria-label="AI Scene Assistant"
@@ -93,7 +134,11 @@ export function AiAssistantPanel({ initialPrompt = "", className = "" }: AiAssis
         <div className="flex items-center gap-2">
           <Sparkles className="h-4 w-4 text-accent-400" />
           <span className="text-xs font-semibold">AI Scene Assistant</span>
-          <Badge variant="accent">Schema-Validated Plans (Step 10)</Badge>
+          <Badge variant="accent">
+            {aiStatus?.provider === "ollama"
+              ? `Ollama (${aiStatus.ollamaModel}) · Live Apply`
+              : "Schema-Validated AI (Live Apply)"}
+          </Badge>
         </div>
         <div className="flex flex-wrap gap-1.5">
           {SAMPLE_PROMPT_SUGGESTIONS.map((suggestion) => (
@@ -206,6 +251,10 @@ export function AiAssistantPanel({ initialPrompt = "", className = "" }: AiAssis
             </p>
           )}
 
+          {planResult.fallbackUsed && planResult.fallbackReason && (
+            <p className="text-[11px] text-status-warning">{planResult.fallbackReason}</p>
+          )}
+
           {planResult.warnings.length > 0 && (
             <p className="text-[11px] text-ink-muted">Note: {planResult.warnings.join(" · ")}</p>
           )}
@@ -216,14 +265,31 @@ export function AiAssistantPanel({ initialPrompt = "", className = "" }: AiAssis
                 <span className="text-[11px] font-semibold tracking-wider text-ink-secondary uppercase">
                   Proposed Changes ({planResult.plan.actions.length})
                 </span>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled
-                  title="Scene plan execution and AI undo arrive in Step 11"
-                >
-                  Apply to Scene (Step 11)
-                </Button>
+                <div className="flex items-center gap-1.5">
+                  {isCurrentPlanApplied ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        if (revertAiPlan(planResult.plan.planId)) {
+                          setApplyFeedback("Reverted AI changes");
+                        }
+                      }}
+                      icon={<Undo2 className="h-3.5 w-3.5" />}
+                    >
+                      Undo AI Change
+                    </Button>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    variant={isCurrentPlanApplied ? "secondary" : "primary"}
+                    disabled={planResult.status !== "ready" || isCurrentPlanApplied}
+                    onClick={handleApplyPlan}
+                    icon={isCurrentPlanApplied ? <Check className="h-3.5 w-3.5" /> : undefined}
+                  >
+                    {isCurrentPlanApplied ? "Applied to Scene" : "Apply to Scene"}
+                  </Button>
+                </div>
               </div>
               <ul className="space-y-1 text-[11px] text-ink-secondary">
                 {planResult.plan.actions.map((action, index) => (
@@ -238,6 +304,53 @@ export function AiAssistantPanel({ initialPrompt = "", className = "" }: AiAssis
               </ul>
             </div>
           )}
+        </div>
+      )}
+
+      {applyFeedback && (
+        <p role="status" className="mt-2 text-[11px] text-status-success">
+          {applyFeedback}
+        </p>
+      )}
+
+      {aiHistory.length > 0 && (
+        <div
+          aria-label="Applied AI scene change history"
+          className="mt-2.5 space-y-1.5 rounded-lg border border-surface-800 bg-surface-950/70 p-2.5 text-[11px]"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 font-semibold tracking-wider text-ink-secondary uppercase">
+              <History className="h-3.5 w-3.5 text-accent-400" />
+              Applied AI History ({aiHistory.length})
+            </span>
+            {latestActiveRecord && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  if (revertAiPlan(latestActiveRecord.planId)) {
+                    setApplyFeedback(`Reverted: ${latestActiveRecord.summary}`);
+                  }
+                }}
+                icon={<Undo2 className="h-3 w-3" />}
+              >
+                Undo Latest AI Edit
+              </Button>
+            )}
+          </div>
+          <ul className="max-h-24 space-y-1 overflow-y-auto text-ink-muted">
+            {aiHistory.slice(0, 5).map((entry) => (
+              <li
+                key={`${entry.planId}-${entry.appliedAt}`}
+                className="flex flex-wrap items-center justify-between gap-2"
+              >
+                <span className="truncate text-ink-secondary">{entry.changes.join(" · ")}</span>
+                <Badge variant={entry.reverted ? "neutral" : "success"}>
+                  {entry.reverted ? "Reverted" : entry.provider}
+                </Badge>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
     </section>

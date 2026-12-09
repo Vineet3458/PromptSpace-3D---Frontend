@@ -348,4 +348,40 @@ describe("useSceneStore & sceneGraph", () => {
     expect(reloaded.camera.projection).toBe("orthographic");
     expect(reloaded.camera.fov).toBe(32);
   });
+
+  it("applies validated AI scene plans to the store, records history, and reverts cleanly", () => {
+    const store = useSceneStore.getState();
+    const initialCount = store.nodes.length;
+
+    const applyRes = store.applyAiScenePlan("Add a desk lamp and switch to evening amber", {
+      status: "ready",
+      provider: "ollama",
+      fallbackUsed: false,
+      intent: "add",
+      summary: "Add Minimal Floor Lamp and switch to Evening Amber mood.",
+      warnings: [],
+      plan: {
+        planId: "plan-ai-test",
+        schemaVersion: 1,
+        actions: [
+          { type: "add", targetKind: "asset", assetId: "asset-floor-lamp", position: [2, 0, 0] },
+          { type: "style", environmentPresetId: "evening-amber" }
+        ]
+      }
+    });
+
+    expect(applyRes.ok).toBe(true);
+    const afterApply = useSceneStore.getState();
+    expect(afterApply.nodes).toHaveLength(initialCount + 1);
+    expect(afterApply.environment.backgroundColor).toBe("#120e16");
+    expect(afterApply.aiHistory).toHaveLength(1);
+    expect(afterApply.aiHistory[0]?.reverted).toBe(false);
+
+    // Undo / revert AI change restores exact pre-AI nodes and mood
+    expect(useSceneStore.getState().revertAiPlan("plan-ai-test")).toBe(true);
+    const afterUndo = useSceneStore.getState();
+    expect(afterUndo.nodes).toHaveLength(initialCount);
+    expect(afterUndo.environment.backgroundColor).toBe("#090b10");
+    expect(afterUndo.aiHistory[0]?.reverted).toBe(true);
+  });
 });

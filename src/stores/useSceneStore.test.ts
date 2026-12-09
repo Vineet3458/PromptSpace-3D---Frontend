@@ -3,8 +3,37 @@ import { getOrderedOutlinerEntries } from "../lib/sceneGraph";
 import { parseFiniteNumber, sanitizeTransformPatch, TRANSFORM_BOUNDS } from "../lib/transform";
 import { useSceneStore } from "./useSceneStore";
 
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.get(key) ?? null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, value);
+    }
+  };
+}
+
 describe("useSceneStore & sceneGraph", () => {
   beforeEach(() => {
+    Object.defineProperty(globalThis, "window", {
+      value: { localStorage: createMemoryStorage() },
+      configurable: true,
+      writable: true
+    });
     useSceneStore.getState().initializeScene({
       sceneId: "test-scene",
       sceneName: "Test Studio",
@@ -169,5 +198,76 @@ describe("useSceneStore & sceneGraph", () => {
       { position: [999, Number.NaN, -999] }
     );
     expect(sanitized.position).toEqual([500, 1, -500]);
+  });
+
+  it("saves locally and restores full scene data across re-initialization", () => {
+    const store = useSceneStore.getState();
+    store.renameNode("primitive-studio-cube", "Saved Cube");
+    store.updateNodeTransform("primitive-studio-cube", { position: [3.5, 0.55, 1.25] });
+    const newId = store.addPrimitive("plane");
+
+    expect(useSceneStore.getState().isDirty).toBe(true);
+    expect(useSceneStore.getState().saveToLocal()).toEqual({ ok: true });
+    expect(useSceneStore.getState().isDirty).toBe(false);
+
+    // Simulate page reload by re-initializing blank then reloading same sceneId
+    useSceneStore.getState().initializeScene({
+      sceneId: "other-scene",
+      sceneName: "Other",
+      starterMode: "blank"
+    });
+    expect(useSceneStore.getState().nodes).toHaveLength(0);
+
+    useSceneStore.getState().initializeScene({
+      sceneId: "test-scene",
+      sceneName: "Test Studio",
+      starterMode: "sample-room"
+    });
+
+    const restored = useSceneStore.getState();
+    expect(restored.nodes).toHaveLength(7);
+    expect(restored.selectedId).toBe(newId);
+    const cube = restored.nodes.find((n) => n.id === "primitive-studio-cube");
+    expect(cube?.name).toBe("Saved Cube");
+    expect(cube?.position).toEqual([3.5, 0.55, 1.25]);
+  });
+
+  it("exports valid JSON, imports valid JSON, and rejects invalid JSON without corrupting state", () => {
+    const store = useSceneStore.getState();
+    store.addPrimitive("torus");
+    const json = store.exportSceneJson();
+
+    store.resetScene();
+    expect(useSceneStore.getState().nodes).toHaveLength(6);
+
+    const badImport = useSceneStore.getState().importSceneJson("{invalid-json");
+    expect(badImport.ok).toBe(false);
+    expect(useSceneStore.getState().nodes).toHaveLength(6);
+
+    const goodImport = useSceneStore.getState().importSceneJson(json);
+    expect(goodImport).toEqual({ ok: true });
+    expect(useSceneStore.getState().nodes).toHaveLength(7);
+  });
+
+  it("persists and recovers unsaved recovery drafts", async () => {
+    const store = useSceneStore.getState();
+    expect(store.saveToLocal()).toEqual({ ok: true });
+
+    await new Promise((r) => setTimeout(r, 5));
+    store.renameNode("primitive-studio-cube", "Recovered Cube");
+    store.persistRecoveryDraft();
+
+    // Reload same sceneId
+    useSceneStore.getState().initializeScene({
+      sceneId: "test-scene",
+      sceneName: "Test Studio",
+      starterMode: "sample-room"
+    });
+
+    expect(useSceneStore.getState().recoveryCandidate).not.toBeNull();
+    expect(useSceneStore.getState().restoreRecovery()).toBe(true);
+    expect(useSceneStore.getState().nodes.find((n) => n.id === "primitive-studio-cube")?.name).toBe(
+      "Recovered Cube"
+    );
   });
 });

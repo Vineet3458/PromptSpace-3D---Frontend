@@ -1,12 +1,14 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
-import { ArrowRight, Box, Plus, Search, Sparkles } from "lucide-react";
+import { ArrowRight, Box, Plus, Search, Sparkles, Trash2 } from "lucide-react";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { Card, CardContent } from "../components/ui/Card";
 import { TextInput } from "../components/ui/Field";
 import { EmptyState, ErrorState, LoadingState } from "../components/ui/StatePanel";
+import { deleteLocalScene, listLocalScenes } from "../lib/localPersistence";
 import { SAMPLE_PROJECTS } from "../lib/sampleData";
+import type { SceneDocument } from "../lib/sceneSchema";
 import type { ProjectCategory } from "../types/studio";
 
 type ViewPreviewMode = "normal" | "loading" | "empty" | "error";
@@ -24,6 +26,17 @@ export function DashboardPage() {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<"All" | ProjectCategory>("All");
   const [previewMode, setPreviewMode] = useState<ViewPreviewMode>("normal");
+  const [savedScenes, setSavedScenes] = useState<SceneDocument[]>(() => listLocalScenes());
+
+  const savedById = useMemo(
+    () => new Map(savedScenes.map((doc) => [doc.sceneId, doc])),
+    [savedScenes]
+  );
+
+  function handleDeleteLocal(sceneId: string) {
+    deleteLocalScene(sceneId);
+    setSavedScenes(listLocalScenes());
+  }
 
   const filteredProjects = useMemo(() => {
     const normalized = query.trim().toLowerCase();
@@ -161,50 +174,118 @@ export function DashboardPage() {
         />
       )}
 
-      {previewMode === "normal" && filteredProjects.length > 0 && (
-        <section aria-label="Sample projects" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {filteredProjects.map((project) => (
-            <Card
-              key={project.id}
-              className="flex flex-col justify-between transition-colors hover:border-surface-600"
-            >
-              <CardContent className="flex flex-1 flex-col justify-between space-y-4">
-                <div className="space-y-3">
-                  <div className="studio-grid-bg flex h-32 items-center justify-center rounded-lg border border-surface-700">
-                    <div className="flex flex-col items-center gap-1.5 text-ink-muted">
-                      <Box className="h-7 w-7 text-accent-400/70" />
-                      <span className="text-[11px]">Thumbnail Preview (Step 1 Shell)</span>
+      {previewMode === "normal" && savedScenes.length > 0 && (
+        <section aria-label="Saved local scenes" className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold tracking-wider text-ink-secondary uppercase">
+              Saved Local Scenes
+            </h2>
+            <Badge variant="success">{savedScenes.length} in browser storage</Badge>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {savedScenes.map((doc) => (
+              <Card key={doc.sceneId} className="flex flex-col justify-between">
+                <CardContent className="flex flex-1 flex-col justify-between space-y-3">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <Badge variant="success">Local Save · v{doc.schemaVersion}</Badge>
+                      <span className="text-[11px] text-ink-muted">
+                        {new Date(doc.updatedAt).toLocaleString()}
+                      </span>
                     </div>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <Badge variant="neutral">{project.category}</Badge>
-                    <Badge variant="warning">Sample</Badge>
-                  </div>
-                  <div>
-                    <h2 className="text-base font-semibold text-ink-primary">{project.name}</h2>
-                    <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
-                      {project.description}
+                    <h3 className="text-base font-semibold text-ink-primary">{doc.sceneName}</h3>
+                    <p className="text-xs text-ink-secondary">
+                      {doc.nodes.length} scene {doc.nodes.length === 1 ? "object" : "objects"}
                     </p>
                   </div>
-                </div>
 
-                <div className="flex items-center justify-between border-t border-surface-700 pt-3">
-                  <span className="text-xs text-ink-muted">
-                    {project.objectCount} objects · {project.updatedAtLabel}
-                  </span>
-                  <Link to={`/editor/${project.id}`}>
+                  <div className="flex items-center justify-between gap-2 border-t border-surface-700 pt-3">
                     <Button
                       size="sm"
-                      variant="secondary"
-                      icon={<ArrowRight className="h-3.5 w-3.5" />}
+                      variant="ghost"
+                      aria-label={`Delete local save ${doc.sceneName}`}
+                      onClick={() => handleDeleteLocal(doc.sceneId)}
+                      icon={<Trash2 className="h-3.5 w-3.5 text-status-danger" />}
                     >
-                      Open Shell
+                      Remove
                     </Button>
-                  </Link>
-                </div>
-              </CardContent>
-            </Card>
-          ))}
+                    <Link
+                      to={
+                        doc.sceneId === "default-studio"
+                          ? "/editor"
+                          : `/editor/${encodeURIComponent(doc.sceneId)}`
+                      }
+                    >
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        icon={<ArrowRight className="h-3.5 w-3.5" />}
+                      >
+                        Resume Scene
+                      </Button>
+                    </Link>
+                  </div>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {previewMode === "normal" && filteredProjects.length > 0 && (
+        <section aria-label="Sample projects" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {filteredProjects.map((project) => {
+            const localOverride = savedById.get(project.id);
+            return (
+              <Card
+                key={project.id}
+                className="flex flex-col justify-between transition-colors hover:border-surface-600"
+              >
+                <CardContent className="flex flex-1 flex-col justify-between space-y-4">
+                  <div className="space-y-3">
+                    <div className="studio-grid-bg flex h-32 items-center justify-center rounded-lg border border-surface-700">
+                      <div className="flex flex-col items-center gap-1.5 text-ink-muted">
+                        <Box className="h-7 w-7 text-accent-400/70" />
+                        <span className="text-[11px]">Thumbnail Preview (Step 1 Shell)</span>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <Badge variant="neutral">{project.category}</Badge>
+                      {localOverride ? (
+                        <Badge variant="success">Saved Locally</Badge>
+                      ) : (
+                        <Badge variant="warning">Sample</Badge>
+                      )}
+                    </div>
+                    <div>
+                      <h2 className="text-base font-semibold text-ink-primary">{project.name}</h2>
+                      <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
+                        {project.description}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between border-t border-surface-700 pt-3">
+                    <span className="text-xs text-ink-muted">
+                      {localOverride ? localOverride.nodes.length : project.objectCount} objects ·{" "}
+                      {localOverride
+                        ? new Date(localOverride.updatedAt).toLocaleDateString()
+                        : project.updatedAtLabel}
+                    </span>
+                    <Link to={`/editor/${project.id}`}>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        icon={<ArrowRight className="h-3.5 w-3.5" />}
+                      >
+                        {localOverride ? "Resume" : "Open Editor"}
+                      </Button>
+                    </Link>
+                  </div>
+                </CardContent>
+              </Card>
+            );
+          })}
         </section>
       )}
     </main>

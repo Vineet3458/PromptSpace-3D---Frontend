@@ -1,9 +1,12 @@
-import { Suspense, lazy, useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState, type ChangeEvent } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import {
+  AlertTriangle,
   ArrowLeft,
   Download,
   Redo2,
+  RotateCcw,
+  Save,
   Send,
   Settings,
   Sliders,
@@ -44,10 +47,27 @@ export function EditorShellPage() {
 
   const nodes = useSceneStore((state) => state.nodes);
   const selectedId = useSceneStore((state) => state.selectedId);
+  const sceneName = useSceneStore((state) => state.sceneName);
+  const isDirty = useSceneStore((state) => state.isDirty);
+  const lastSavedAt = useSceneStore((state) => state.lastSavedAt);
+  const storageError = useSceneStore((state) => state.storageError);
+  const recoveryCandidate = useSceneStore((state) => state.recoveryCandidate);
   const initializeScene = useSceneStore((state) => state.initializeScene);
+  const saveToLocal = useSceneStore((state) => state.saveToLocal);
+  const persistRecoveryDraft = useSceneStore((state) => state.persistRecoveryDraft);
+  const restoreRecovery = useSceneStore((state) => state.restoreRecovery);
+  const dismissRecovery = useSceneStore((state) => state.dismissRecovery);
+  const importSceneJson = useSceneStore((state) => state.importSceneJson);
+  const exportSceneJson = useSceneStore((state) => state.exportSceneJson);
+  const resetScene = useSceneStore((state) => state.resetScene);
+  const clearStorageError = useSceneStore((state) => state.clearStorageError);
 
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [projection, setProjection] = useState<ViewportProjection>("perspective");
   const [mobileTab, setMobileTab] = useState<MobileTab>("viewport");
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
   const [promptInput, setPromptInput] = useState(initialPrompt);
   const [promptHistory, setPromptHistory] = useState<string[]>(
     initialPrompt ? [initialPrompt] : []
@@ -61,10 +81,66 @@ export function EditorShellPage() {
     });
   }, [initializeScene, projectId, projectTitle, starterMode]);
 
+  useEffect(() => {
+    if (!isDirty) return;
+    const timer = window.setTimeout(() => {
+      persistRecoveryDraft();
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [isDirty, nodes, selectedId, persistRecoveryDraft]);
+
+  useEffect(() => {
+    if (!saveFeedback) return;
+    const timer = window.setTimeout(() => setSaveFeedback(null), 2200);
+    return () => window.clearTimeout(timer);
+  }, [saveFeedback]);
+
   const selectedNode = nodes.find((node) => node.id === selectedId) ?? null;
   const selectedEffectivelyLocked = selectedNode
     ? isEffectivelyLocked(selectedNode.id, buildNodeMap(nodes))
     : false;
+
+  function handleSaveLocal() {
+    const result = saveToLocal();
+    if (result.ok) {
+      setSaveFeedback("Saved to browser storage");
+      setImportError(null);
+    }
+  }
+
+  function handleExportJson() {
+    const jsonText = exportSceneJson();
+    const blob = new Blob([jsonText], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    const slug = sceneName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
+    anchor.href = url;
+    anchor.download = `${slug || "promptspace-scene"}.promptspace.json`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function handleImportFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+
+    try {
+      const text = await file.text();
+      const result = importSceneJson(text);
+      if (!result.ok) {
+        setImportError(result.error);
+        return;
+      }
+      setImportError(null);
+      setSaveFeedback("Imported JSON scene");
+    } catch (error) {
+      setImportError(error instanceof Error ? error.message : "Failed to read JSON file.");
+    }
+  }
 
   function handlePromptPreview() {
     const trimmed = promptInput.trim();
@@ -84,11 +160,88 @@ export function EditorShellPage() {
             </Button>
           </Link>
           <span className="h-4 w-px bg-surface-700" aria-hidden="true" />
-          <h1 className="text-sm font-semibold text-ink-primary">{projectTitle}</h1>
-          <Badge variant="warning">Local Scene · Unsaved</Badge>
+          <h1 className="text-sm font-semibold text-ink-primary">{sceneName}</h1>
+          {isDirty ? (
+            <Badge variant="warning">Unsaved Changes</Badge>
+          ) : lastSavedAt ? (
+            <Badge variant="success">Saved Locally</Badge>
+          ) : (
+            <Badge variant="neutral">Starter Scene</Badge>
+          )}
+          {saveFeedback && <span className="text-xs text-status-success">{saveFeedback}</span>}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={(e) => void handleImportFileChange(e)}
+            className="hidden"
+            aria-label="Import scene JSON file"
+          />
+          <Button
+            size="sm"
+            variant={isDirty ? "primary" : "secondary"}
+            onClick={handleSaveLocal}
+            title="Save scene to browser localStorage"
+            icon={<Save className="h-3.5 w-3.5" />}
+          >
+            Save
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => fileInputRef.current?.click()}
+            title="Load and validate a PromptSpace scene JSON file"
+            icon={<Upload className="h-3.5 w-3.5" />}
+          >
+            Load JSON
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={handleExportJson}
+            title="Download scene as versioned JSON (GLB/GLTF arrives in Step 16)"
+            icon={<Download className="h-3.5 w-3.5" />}
+          >
+            Save JSON
+          </Button>
+          {confirmReset ? (
+            <div className="inline-flex items-center gap-1 rounded-md border border-status-danger/40 bg-status-danger/10 px-1.5 py-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  resetScene();
+                  setConfirmReset(false);
+                }}
+                className="cursor-pointer px-1.5 py-0.5 text-[11px] font-semibold text-status-danger hover:underline"
+              >
+                Confirm Reset
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmReset(false)}
+                className="cursor-pointer px-1.5 py-0.5 text-[11px] text-ink-secondary hover:text-ink-primary"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setConfirmReset(true)}
+              title="Reset scene back to starter template"
+              icon={<RotateCcw className="h-3.5 w-3.5" />}
+            >
+              Reset
+            </Button>
+          )}
+          <span
+            className="mx-1 hidden h-4 w-px bg-surface-700 sm:inline-block"
+            aria-hidden="true"
+          />
           <Button
             size="sm"
             variant="ghost"
@@ -135,24 +288,6 @@ export function EditorShellPage() {
               Ortho
             </button>
           </div>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled
-            title="GLB/GLTF import & export arrives in Step 16"
-            icon={<Upload className="h-3.5 w-3.5" />}
-          >
-            Import
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled
-            title="GLB/GLTF import & export arrives in Step 16"
-            icon={<Download className="h-3.5 w-3.5" />}
-          >
-            Export
-          </Button>
           <Link to="/settings">
             <Button size="sm" variant="ghost" icon={<Settings className="h-3.5 w-3.5" />}>
               Settings
@@ -160,6 +295,49 @@ export function EditorShellPage() {
           </Link>
         </div>
       </div>
+
+      {/* Recovery & Validation Banners */}
+      {recoveryCandidate && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-status-warning/40 bg-status-warning/10 px-4 py-2 text-xs"
+        >
+          <span className="text-ink-primary">
+            Unsaved recovery draft found ({recoveryCandidate.nodes.length} objects, updated{" "}
+            {new Date(recoveryCandidate.updatedAt).toLocaleTimeString()}).
+          </span>
+          <div className="flex items-center gap-2">
+            <Button size="sm" variant="primary" onClick={() => restoreRecovery()}>
+              Restore Draft
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => dismissRecovery()}>
+              Discard
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {(importError || storageError) && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-status-danger/40 bg-status-danger/10 px-4 py-2 text-xs text-status-danger"
+        >
+          <span className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            {importError ?? storageError}
+          </span>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              setImportError(null);
+              clearStorageError();
+            }}
+          >
+            Dismiss
+          </Button>
+        </div>
+      )}
 
       {/* Mobile / Tablet Panel Switcher */}
       <div

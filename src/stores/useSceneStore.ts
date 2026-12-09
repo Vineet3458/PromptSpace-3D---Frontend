@@ -1,5 +1,13 @@
 import { create } from "zustand";
+import {
+  clearRecoverySnapshot,
+  loadLocalScene,
+  loadRecoverySnapshot,
+  saveLocalScene,
+  saveRecoverySnapshot
+} from "../lib/localPersistence";
 import { buildNodeMap, collectDescendantIds, isEffectivelyLocked } from "../lib/sceneGraph";
+import { parseSceneJsonText, serializeSceneDocument, type SceneDocument } from "../lib/sceneSchema";
 import { createStarterSceneNodes } from "../lib/starterScene";
 import { PRIMITIVE_PRESETS, sanitizeTransformPatch } from "../lib/transform";
 import type { PrimitiveKind, SceneNode, TransformMode, Vec3 } from "../types/scene";
@@ -21,10 +29,15 @@ type TransformPatch = Partial<{
 interface SceneStoreState {
   sceneId: string;
   sceneName: string;
+  starterMode: StarterSceneMode;
   nodes: SceneNode[];
   selectedId: string | null;
   transformMode: TransformMode;
   snapEnabled: boolean;
+  isDirty: boolean;
+  lastSavedAt: string | null;
+  storageError: string | null;
+  recoveryCandidate: SceneDocument | null;
 
   initializeScene: (input: InitializeSceneInput) => void;
   selectNode: (id: string | null) => void;
@@ -37,6 +50,15 @@ interface SceneStoreState {
   addPrimitive: (primitive: PrimitiveKind) => string;
   duplicateNode: (id: string) => string | null;
   deleteNode: (id: string) => boolean;
+
+  saveToLocal: () => { ok: true } | { ok: false; error: string };
+  persistRecoveryDraft: () => void;
+  restoreRecovery: () => boolean;
+  dismissRecovery: () => void;
+  importSceneJson: (jsonText: string) => { ok: true } | { ok: false; error: string };
+  exportSceneJson: () => string;
+  resetScene: () => void;
+  clearStorageError: () => void;
 }
 
 let idCounter = 1;
@@ -64,25 +86,58 @@ const initialNodes = createStarterSceneNodes("sample-room");
 
 /**
  * Dedicated scene graph store.
- * All mutations go through immutable, validated store actions so viewport,
- * transform gizmos, outliner, and properties inspector remain synchronized.
+ * All mutations go through immutable, validated store actions and support
+ * versioned local persistence, JSON import/export, reset, and draft recovery.
  */
 export const useSceneStore = create<SceneStoreState>((set, get) => ({
   sceneId: "default-studio",
   sceneName: "Untitled Studio Scene",
+  starterMode: "sample-room",
   nodes: initialNodes,
   selectedId: initialNodes[1]?.id ?? null,
   transformMode: "translate",
   snapEnabled: false,
+  isDirty: false,
+  lastSavedAt: null,
+  storageError: null,
+  recoveryCandidate: null,
 
   initializeScene: ({ sceneId, sceneName, starterMode }) => {
+    const loaded = loadLocalScene(sceneId);
+    const draft = loadRecoverySnapshot(sceneId);
+
+    if (loaded.status === "found") {
+      const hasNewerDraft = draft !== null && draft.updatedAt > loaded.document.updatedAt;
+      set({
+        sceneId,
+        sceneName: loaded.document.sceneName,
+        starterMode: loaded.document.starterMode,
+        nodes: loaded.document.nodes,
+        selectedId: loaded.document.selectedId,
+        transformMode: "translate",
+        isDirty: false,
+        lastSavedAt: loaded.document.updatedAt,
+        storageError: null,
+        recoveryCandidate: hasNewerDraft ? draft : null
+      });
+      return;
+    }
+
     const nextNodes = createStarterSceneNodes(starterMode);
     set({
       sceneId,
       sceneName,
+      starterMode,
       nodes: nextNodes,
       selectedId: starterMode === "blank" ? null : (nextNodes[1]?.id ?? null),
-      transformMode: "translate"
+      transformMode: "translate",
+      isDirty: false,
+      lastSavedAt: null,
+      storageError:
+        loaded.status === "corrupted"
+          ? `Saved scene data could not be loaded (${loaded.error}). Loaded starter scene instead.`
+          : null,
+      recoveryCandidate: draft
     });
   },
 
@@ -115,7 +170,8 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     }
 
     set({
-      nodes: nodes.map((node) => (node.id === id ? { ...node, name: trimmed } : node))
+      nodes: nodes.map((node) => (node.id === id ? { ...node, name: trimmed } : node)),
+      isDirty: true
     });
     return true;
   },
@@ -124,13 +180,15 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     set((state) => ({
       nodes: state.nodes.map((node) =>
         node.id === id ? { ...node, visible: !node.visible } : node
-      )
+      ),
+      isDirty: true
     }));
   },
 
   toggleLock: (id) => {
     set((state) => ({
-      nodes: state.nodes.map((node) => (node.id === id ? { ...node, locked: !node.locked } : node))
+      nodes: state.nodes.map((node) => (node.id === id ? { ...node, locked: !node.locked } : node)),
+      isDirty: true
     }));
   },
 
@@ -144,7 +202,8 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
 
     const sanitized = sanitizeTransformPatch(target, patch);
     set({
-      nodes: nodes.map((node) => (node.id === id ? { ...node, ...sanitized } : node))
+      nodes: nodes.map((node) => (node.id === id ? { ...node, ...sanitized } : node)),
+      isDirty: true
     });
     return true;
   },
@@ -155,7 +214,6 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     const id = nextNodeId(`primitive-${primitive}`);
     const name = nextUniqueName(preset.defaultName, nodes);
 
-    // Offset slightly based on existing mesh count so consecutive insertions remain visible
     const meshCount = nodes.filter((n) => n.kind === "mesh").length;
     const stepOffset = (meshCount % 4) * 0.45 - 0.65;
     const starterGroup = nodes.find((n) => n.id === "group-starter-primitives");
@@ -182,7 +240,8 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
 
     set({
       nodes: [...nodes, newNode],
-      selectedId: id
+      selectedId: id,
+      isDirty: true
     });
     return id;
   },
@@ -214,12 +273,12 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
 
       set({
         nodes: [...nodes, duplicate],
-        selectedId: duplicateId
+        selectedId: duplicateId,
+        isDirty: true
       });
       return duplicateId;
     }
 
-    // Duplicate a group and its descendants with remapped IDs
     const idMap = new Map<string, string>();
     const subtree: SceneNode[] = [source];
     const queue: string[] = [source.id];
@@ -281,7 +340,8 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     const newRootId = idMap.get(source.id) ?? null;
     set({
       nodes: [...nodes, ...clonedNodes],
-      selectedId: newRootId
+      selectedId: newRootId,
+      isDirty: true
     });
     return newRootId;
   },
@@ -299,8 +359,117 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
 
     set({
       nodes: nextNodes,
-      selectedId: nextSelectedId
+      selectedId: nextSelectedId,
+      isDirty: true
     });
     return true;
+  },
+
+  saveToLocal: () => {
+    const { sceneId, sceneName, starterMode, selectedId, nodes } = get();
+    const doc = serializeSceneDocument({
+      sceneId,
+      sceneName,
+      starterMode,
+      selectedId,
+      nodes
+    });
+
+    const result = saveLocalScene(doc);
+    if (!result.ok) {
+      set({ storageError: result.error });
+      return result;
+    }
+
+    clearRecoverySnapshot(sceneId);
+    set({
+      isDirty: false,
+      lastSavedAt: doc.updatedAt,
+      storageError: null,
+      recoveryCandidate: null
+    });
+    return { ok: true };
+  },
+
+  persistRecoveryDraft: () => {
+    const { sceneId, sceneName, starterMode, selectedId, nodes, isDirty } = get();
+    if (!isDirty) return;
+
+    const doc = serializeSceneDocument({
+      sceneId,
+      sceneName,
+      starterMode,
+      selectedId,
+      nodes
+    });
+    saveRecoverySnapshot(doc);
+  },
+
+  restoreRecovery: () => {
+    const { recoveryCandidate, sceneId } = get();
+    if (!recoveryCandidate) return false;
+
+    clearRecoverySnapshot(sceneId);
+    set({
+      nodes: recoveryCandidate.nodes,
+      selectedId: recoveryCandidate.selectedId,
+      starterMode: recoveryCandidate.starterMode,
+      isDirty: true,
+      recoveryCandidate: null,
+      storageError: null
+    });
+    return true;
+  },
+
+  dismissRecovery: () => {
+    clearRecoverySnapshot(get().sceneId);
+    set({ recoveryCandidate: null });
+  },
+
+  importSceneJson: (jsonText) => {
+    const result = parseSceneJsonText(jsonText);
+    if (!result.ok) {
+      return result;
+    }
+
+    set({
+      nodes: result.document.nodes,
+      selectedId: result.document.selectedId,
+      starterMode: result.document.starterMode,
+      isDirty: true,
+      storageError: null,
+      recoveryCandidate: null
+    });
+    return { ok: true };
+  },
+
+  exportSceneJson: () => {
+    const { sceneId, sceneName, starterMode, selectedId, nodes } = get();
+    const doc = serializeSceneDocument({
+      sceneId,
+      sceneName,
+      starterMode,
+      selectedId,
+      nodes
+    });
+    return JSON.stringify(doc, null, 2);
+  },
+
+  resetScene: () => {
+    const { sceneId, starterMode, lastSavedAt } = get();
+    const nextNodes = createStarterSceneNodes(starterMode);
+    clearRecoverySnapshot(sceneId);
+    set({
+      nodes: nextNodes,
+      selectedId: starterMode === "blank" ? null : (nextNodes[1]?.id ?? null),
+      transformMode: "translate",
+      isDirty: lastSavedAt !== null,
+      storageError: null,
+      recoveryCandidate: null
+    });
+  },
+
+  clearStorageError: () => {
+    set({ storageError: null });
   }
 }));

@@ -1,0 +1,212 @@
+import { useMemo, useState } from "react";
+import { Link } from "react-router";
+import { ArrowRight, Box, Plus, Search, Sparkles } from "lucide-react";
+import { Badge } from "../components/ui/Badge";
+import { Button } from "../components/ui/Button";
+import { Card, CardContent } from "../components/ui/Card";
+import { TextInput } from "../components/ui/Field";
+import { EmptyState, ErrorState, LoadingState } from "../components/ui/StatePanel";
+import { SAMPLE_PROJECTS } from "../lib/sampleData";
+import type { ProjectCategory } from "../types/studio";
+
+type ViewPreviewMode = "normal" | "loading" | "empty" | "error";
+
+const CATEGORIES: Array<"All" | ProjectCategory> = [
+  "All",
+  "Interior",
+  "Architecture",
+  "Product",
+  "Environment"
+];
+
+/** Studio dashboard showing sample templates, filters, and previewable UI states. */
+export function DashboardPage() {
+  const [query, setQuery] = useState("");
+  const [category, setCategory] = useState<"All" | ProjectCategory>("All");
+  const [previewMode, setPreviewMode] = useState<ViewPreviewMode>("normal");
+
+  const filteredProjects = useMemo(() => {
+    const normalized = query.trim().toLowerCase();
+    return SAMPLE_PROJECTS.filter((project) => {
+      const matchesCategory = category === "All" || project.category === category;
+      const matchesQuery =
+        !normalized ||
+        project.name.toLowerCase().includes(normalized) ||
+        project.description.toLowerCase().includes(normalized);
+      return matchesCategory && matchesQuery;
+    });
+  }, [query, category]);
+
+  return (
+    <main className="mx-auto w-full max-w-[1600px] flex-1 space-y-6 px-4 py-6 sm:px-6">
+      <section className="flex flex-col justify-between gap-4 rounded-xl border border-surface-700 bg-surface-900 p-6 lg:flex-row lg:items-center">
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="accent">Step 1 · UI Shell</Badge>
+            <Badge variant="neutral">Sample Placeholder Data</Badge>
+          </div>
+          <h1 className="text-2xl font-semibold tracking-tight">PromptSpace 3D Studio</h1>
+          <p className="max-w-2xl text-sm text-ink-secondary">
+            Describe 3D scenes in natural language and refine them in an interactive studio.
+            Persistence and live 3D rendering arrive in upcoming steps.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Link to="/editor">
+            <Button variant="secondary" icon={<Box className="h-4 w-4" />}>
+              Open Editor Shell
+            </Button>
+          </Link>
+          <Link to="/projects/new">
+            <Button variant="primary" icon={<Plus className="h-4 w-4" />}>
+              New Project
+            </Button>
+          </Link>
+        </div>
+      </section>
+
+      <section className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-1 flex-wrap items-center gap-2">
+          <div className="relative min-w-[220px] flex-1 sm:max-w-xs">
+            <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-ink-muted" />
+            <TextInput
+              aria-label="Search sample projects"
+              placeholder="Search sample projects..."
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              className="pl-9"
+            />
+          </div>
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter by category">
+            {CATEGORIES.map((item) => (
+              <Button
+                key={item}
+                size="sm"
+                variant={category === item ? "primary" : "secondary"}
+                onClick={() => setCategory(item)}
+              >
+                {item}
+              </Button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-xs text-ink-muted">Preview state:</span>
+          {(["normal", "loading", "empty", "error"] as ViewPreviewMode[]).map((mode) => (
+            <Button
+              key={mode}
+              size="sm"
+              variant={previewMode === mode ? "primary" : "ghost"}
+              onClick={() => setPreviewMode(mode)}
+            >
+              {mode}
+            </Button>
+          ))}
+        </div>
+      </section>
+
+      {previewMode === "loading" && (
+        <LoadingState
+          title="Loading projects..."
+          description="Preview of the loading state before backend project persistence is added in Step 6."
+        />
+      )}
+
+      {previewMode === "error" && (
+        <ErrorState
+          title="Unable to load projects (Preview)"
+          description="This demonstrates how API or network errors are presented with a clear recovery action."
+          action={
+            <Button variant="primary" size="sm" onClick={() => setPreviewMode("normal")}>
+              Return to Normal View
+            </Button>
+          }
+        />
+      )}
+
+      {(previewMode === "empty" || (previewMode === "normal" && filteredProjects.length === 0)) && (
+        <EmptyState
+          title="No matching projects"
+          description={
+            previewMode === "empty"
+              ? "Empty state preview: new users with no saved scenes will be guided to create or prompt a scene."
+              : "No sample projects matched your current search or category filter."
+          }
+          action={
+            <div className="flex gap-2">
+              {previewMode === "empty" ? (
+                <Button variant="secondary" size="sm" onClick={() => setPreviewMode("normal")}>
+                  Show Sample Projects
+                </Button>
+              ) : (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setQuery("");
+                    setCategory("All");
+                  }}
+                >
+                  Reset Filters
+                </Button>
+              )}
+              <Link to="/projects/new">
+                <Button variant="primary" size="sm" icon={<Sparkles className="h-3.5 w-3.5" />}>
+                  Create Project
+                </Button>
+              </Link>
+            </div>
+          }
+        />
+      )}
+
+      {previewMode === "normal" && filteredProjects.length > 0 && (
+        <section aria-label="Sample projects" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {filteredProjects.map((project) => (
+            <Card
+              key={project.id}
+              className="flex flex-col justify-between transition-colors hover:border-surface-600"
+            >
+              <CardContent className="flex flex-1 flex-col justify-between space-y-4">
+                <div className="space-y-3">
+                  <div className="studio-grid-bg flex h-32 items-center justify-center rounded-lg border border-surface-700">
+                    <div className="flex flex-col items-center gap-1.5 text-ink-muted">
+                      <Box className="h-7 w-7 text-accent-400/70" />
+                      <span className="text-[11px]">Thumbnail Preview (Step 1 Shell)</span>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <Badge variant="neutral">{project.category}</Badge>
+                    <Badge variant="warning">Sample</Badge>
+                  </div>
+                  <div>
+                    <h2 className="text-base font-semibold text-ink-primary">{project.name}</h2>
+                    <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
+                      {project.description}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between border-t border-surface-700 pt-3">
+                  <span className="text-xs text-ink-muted">
+                    {project.objectCount} objects · {project.updatedAtLabel}
+                  </span>
+                  <Link to={`/editor/${project.id}`}>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon={<ArrowRight className="h-3.5 w-3.5" />}
+                    >
+                      Open Shell
+                    </Button>
+                  </Link>
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+        </section>
+      )}
+    </main>
+  );
+}

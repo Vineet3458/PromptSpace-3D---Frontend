@@ -1,1 +1,41 @@
 @import "tailwindcss";
+
+@theme {
+  --color-surface-950: #090b10;
+  --color-surface-900: #10131a;
+  --color-surface-850: #151922;
+  --color-surface-800: #1b202b;
+  --color-surface-700: #262d3d;
+
+  --color-ink-primary: #f1f5f9;
+  --color-ink-secondary: #94a3b8;
+  --color-ink-muted: #64748b;
+
+  --color-accent-400: #2dd4bf;
+  --color-accent-500: #14b8a6;
+  --color-accent-600: #0d9488;
+
+  --color-status-success: #10b981;
+  --color-status-warning: #f59e0b;
+  --color-status-danger: #f43f5e;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+  }
+
+  * {
+    border-color: var(--color-surface-700);
+  }
+}
+
+.studio-grid-bg {
+  background-color: var(--color-surface-950);
+  background-image:
+    linear-gradient(to right, rgb(38 45 61 / 0.35) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(38 45 61 / 0.35) 1px, transparent 1px);
+  background-size: 28px 28px;
+}

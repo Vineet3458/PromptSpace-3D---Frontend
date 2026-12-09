@@ -70,12 +70,12 @@ export function ViewportCanvas() {
   if (!webglSupport.supported) {
     return (
       <div className="flex h-full w-full items-center justify-center p-6">
-        <div className="w-full max-w-md">
+        <div className="w-full max-w-lg space-y-3">
           <ErrorState
             title="WebGL Not Available"
             description={
               webglSupport.reason ??
-              "This browser or device cannot initialize a WebGL 3D context. Enable hardware acceleration or try a WebGL-capable browser."
+              "This browser or device cannot initialize a WebGL 3D context. Enable graphics acceleration in your browser settings and relaunch."
             }
             action={
               <Button size="sm" variant="secondary" onClick={handleRetryViewport}>
@@ -83,6 +83,26 @@ export function ViewportCanvas() {
               </Button>
             }
           />
+          <div className="rounded-lg border border-surface-700 bg-surface-900/90 p-3 text-xs text-ink-secondary">
+            <p className="font-semibold text-ink-primary">How to enable WebGL in Chrome:</p>
+            <ol className="mt-1.5 list-inside list-decimal space-y-1 text-[11px] text-ink-muted">
+              <li>
+                Open <code className="text-ink-primary">chrome://settings/system</code> in a new
+                tab.
+              </li>
+              <li>
+                Turn on{" "}
+                <strong className="text-ink-primary">
+                  &ldquo;Use graphics acceleration when available&rdquo;
+                </strong>{" "}
+                and click <strong className="text-ink-primary">Relaunch</strong>.
+              </li>
+              <li>
+                If running headless/software-only Chrome without a GPU, launch with{" "}
+                <code className="text-ink-primary">--enable-unsafe-swiftshader</code>.
+              </li>
+            </ol>
+          </div>
         </div>
       </div>
     );
@@ -95,7 +115,11 @@ export function ViewportCanvas() {
           key={canvasKey}
           shadows
           dpr={[1, 2]}
-          gl={{ antialias: true, powerPreference: "high-performance" }}
+          gl={{
+            antialias: true,
+            powerPreference: "default",
+            failIfMajorPerformanceCaveat: false
+          }}
           className="h-full w-full outline-none"
           onPointerMissed={() => {
             if (!isDraggingGizmoRef.current) {

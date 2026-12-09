@@ -9,26 +9,24 @@ import {
   Redo2,
   RotateCcw,
   Save,
-  Send,
   Settings,
   ShieldCheck,
   Sliders,
-  Sparkles,
   Undo2,
   Upload,
   X
 } from "lucide-react";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
-import { TextInput } from "../components/ui/Field";
 import { EmptyState, LoadingState } from "../components/ui/StatePanel";
+import { AiAssistantPanel } from "../features/assistant/AiAssistantPanel";
 import { AssetBrowserPanel } from "../features/assets/AssetBrowserPanel";
 import { SceneOutliner } from "../features/outliner/SceneOutliner";
 import { MaterialInspector } from "../features/properties/MaterialInspector";
 import { SceneSettingsInspector } from "../features/properties/SceneSettingsInspector";
 import { TransformInspector } from "../features/properties/TransformInspector";
 import { ViewportToolbar } from "../features/viewport/ViewportToolbar";
-import { SAMPLE_PROJECTS, SAMPLE_PROMPT_SUGGESTIONS } from "../lib/sampleData";
+import { SAMPLE_PROJECTS } from "../lib/sampleData";
 import { buildNodeMap, isEffectivelyLocked } from "../lib/sceneGraph";
 import { useSceneStore } from "../stores/useSceneStore";
 import type { CuratedAsset } from "../types/studio";
@@ -87,10 +85,6 @@ export function EditorShellPage() {
   const [sceneHydratedKey, setSceneHydratedKey] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
-  const [promptInput, setPromptInput] = useState(initialPrompt);
-  const [promptHistory, setPromptHistory] = useState<string[]>(
-    initialPrompt ? [initialPrompt] : []
-  );
   const consumedAssetTokenRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -217,13 +211,6 @@ export function EditorShellPage() {
     } catch (error) {
       setImportError(error instanceof Error ? error.message : "Failed to read JSON file.");
     }
-  }
-
-  function handlePromptPreview() {
-    const trimmed = promptInput.trim();
-    if (!trimmed) return;
-    setPromptHistory((prev) => [trimmed, ...prev].slice(0, 4));
-    setPromptInput("");
   }
 
   function handleInsertCatalogAsset(asset: CuratedAsset) {
@@ -527,63 +514,11 @@ export function EditorShellPage() {
             </div>
           </section>
 
-          {/* Bottom Docked AI Scene Assistant Shell */}
-          <section
-            aria-label="AI Scene Assistant"
-            className={`${
-              mobileTab === "assistant" ? "flex" : "hidden"
-            } flex-col border-t border-surface-700 bg-surface-900 p-3.5 lg:flex`}
-          >
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-accent-400" />
-                <span className="text-xs font-semibold">AI Scene Assistant</span>
-                <Badge variant="warning">Shell Preview · AI in Step 10</Badge>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {SAMPLE_PROMPT_SUGGESTIONS.map((suggestion) => (
-                  <button
-                    key={suggestion}
-                    type="button"
-                    onClick={() => setPromptInput(suggestion)}
-                    className="cursor-pointer rounded-md border border-surface-700 bg-surface-950 px-2 py-0.5 text-[11px] text-ink-secondary hover:border-accent-500/40 hover:text-ink-primary"
-                  >
-                    {suggestion.slice(0, 34)}...
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex gap-2">
-              <TextInput
-                aria-label="AI scene prompt input"
-                placeholder="Describe a scene or modification (Step 1 prompt shell)..."
-                value={promptInput}
-                onChange={(e) => setPromptInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    handlePromptPreview();
-                  }
-                }}
-              />
-              <Button
-                variant="primary"
-                onClick={handlePromptPreview}
-                disabled={!promptInput.trim()}
-                icon={<Send className="h-3.5 w-3.5" />}
-              >
-                Queue Preview
-              </Button>
-            </div>
-
-            {promptHistory.length > 0 && (
-              <p className="mt-2 truncate text-[11px] text-ink-muted">
-                Recent shell prompt: &ldquo;{promptHistory[0]}&rdquo; (structured AI execution
-                begins in Steps 10–11)
-              </p>
-            )}
-          </section>
+          {/* Bottom Docked AI Scene Assistant */}
+          <AiAssistantPanel
+            initialPrompt={initialPrompt}
+            className={`${mobileTab === "assistant" ? "flex" : "hidden"} lg:flex`}
+          />
         </div>
 
         {/* Right Panel: Properties Inspector */}

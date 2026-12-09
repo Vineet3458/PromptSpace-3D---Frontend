@@ -1,5 +1,11 @@
 import { requestJson } from "./apiClient";
-import type { GenerationJobDto, JobQueueHealthDto } from "../types/jobs";
+import type {
+  Generated3dAssetDto,
+  Generation3dMode,
+  Generation3dStatusDto,
+  GenerationJobDto,
+  JobQueueHealthDto
+} from "../types/jobs";
 import type { SceneNode } from "../types/scene";
 
 const SESSION_STORAGE_KEY = "promptspace3d_job_client_session";
@@ -48,6 +54,32 @@ export async function listSceneJobs(sceneId: string, limit = 8): Promise<Generat
   return data.jobs;
 }
 
+function buildSceneContextPayload(input: {
+  sceneId: string;
+  sceneName: string;
+  selectedId: string | null;
+  nodes: readonly SceneNode[];
+}) {
+  return {
+    sceneId: input.sceneId,
+    sceneName: input.sceneName,
+    selectedId: input.selectedId,
+    nodes: input.nodes.map((node) => ({
+      id: node.id,
+      name: node.name,
+      kind: node.kind,
+      parentId: node.parentId,
+      visible: node.visible,
+      locked: node.locked,
+      position: node.position,
+      rotation: node.rotation,
+      scale: node.scale,
+      ...(node.kind === "mesh" ? { primitive: node.primitive } : {}),
+      ...(node.kind === "asset" ? { assetId: node.assetId } : {})
+    }))
+  };
+}
+
 export async function enqueueScenePlanJob(input: {
   prompt: string;
   sceneId: string;
@@ -61,24 +93,7 @@ export async function enqueueScenePlanJob(input: {
     body: JSON.stringify({
       kind: "ai-scene-plan",
       prompt: input.prompt,
-      sceneContext: {
-        sceneId: input.sceneId,
-        sceneName: input.sceneName,
-        selectedId: input.selectedId,
-        nodes: input.nodes.map((node) => ({
-          id: node.id,
-          name: node.name,
-          kind: node.kind,
-          parentId: node.parentId,
-          visible: node.visible,
-          locked: node.locked,
-          position: node.position,
-          rotation: node.rotation,
-          scale: node.scale,
-          ...(node.kind === "mesh" ? { primitive: node.primitive } : {}),
-          ...(node.kind === "asset" ? { assetId: node.assetId } : {})
-        }))
-      }
+      sceneContext: buildSceneContextPayload(input)
     })
   });
 }
@@ -102,4 +117,49 @@ export async function cancelSceneJob(jobId: string): Promise<GenerationJobDto> {
     }
   );
   return data.job;
+}
+
+export async function enqueue3dGenerationJob(input: {
+  mode: Generation3dMode;
+  prompt: string;
+  imageDataUrl?: string;
+  sceneId: string;
+  sceneName: string;
+  selectedId: string | null;
+  nodes: readonly SceneNode[];
+}): Promise<{ job: GenerationJobDto; deduplicated: boolean }> {
+  return requestJson<{ job: GenerationJobDto; deduplicated: boolean }>("/api/jobs", {
+    method: "POST",
+    headers: sessionHeaders(),
+    body: JSON.stringify({
+      kind: "generate-3d-asset",
+      mode: input.mode,
+      prompt: input.prompt,
+      ...(input.imageDataUrl ? { imageDataUrl: input.imageDataUrl } : {}),
+      sceneContext: buildSceneContextPayload(input)
+    })
+  });
+}
+
+export async function getGeneration3dStatus(): Promise<Generation3dStatusDto> {
+  return requestJson<Generation3dStatusDto>("/api/3d/status", {
+    headers: sessionHeaders()
+  });
+}
+
+export async function listGenerated3dAssets(
+  sceneId: string,
+  limit = 8
+): Promise<Generated3dAssetDto[]> {
+  const params = new URLSearchParams({
+    sceneId,
+    limit: String(limit)
+  });
+  const data = await requestJson<{ assets: Generated3dAssetDto[] }>(
+    `/api/3d/assets?${params.toString()}`,
+    {
+      headers: sessionHeaders()
+    }
+  );
+  return data.assets;
 }

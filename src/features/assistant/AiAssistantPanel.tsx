@@ -24,16 +24,26 @@ import { ApiClientError } from "../../lib/apiClient";
 import { subscribeToProjectJobs } from "../../lib/jobSocket";
 import {
   cancelSceneJob,
+  enqueue3dGenerationJob,
   enqueueScenePlanJob,
+  getGeneration3dStatus,
   getJobQueueHealth,
   getJobStatus,
+  listGenerated3dAssets,
   listSceneJobs
 } from "../../lib/jobsApi";
 import { SAMPLE_PROMPT_SUGGESTIONS } from "../../lib/sampleData";
 import { useAuthStore } from "../../stores/useAuthStore";
 import { useSceneStore } from "../../stores/useSceneStore";
 import type { AiStatusDto, ScenePlanAction, ScenePlanResponseDto } from "../../types/ai";
-import type { GenerationJobDto, JobQueueHealthDto } from "../../types/jobs";
+import type {
+  Generated3dAssetDto,
+  Generation3dMode,
+  Generation3dStatusDto,
+  GenerationJobDto,
+  JobQueueHealthDto
+} from "../../types/jobs";
+import { Generate3dPanel } from "./Generate3dPanel";
 
 interface AiAssistantPanelProps {
   initialPrompt?: string;
@@ -99,16 +109,28 @@ export function AiAssistantPanel({ initialPrompt = "", className = "" }: AiAssis
   const aiHistory = useSceneStore((state) => state.aiHistory);
   const applyAiScenePlan = useSceneStore((state) => state.applyAiScenePlan);
   const revertAiPlan = useSceneStore((state) => state.revertAiPlan);
+  const addGeneratedAssetNode = useSceneStore((state) => state.addGeneratedAssetNode);
   const authUserId = useAuthStore((state) => state.user?.id ?? null);
 
+  const [assistantTab, setAssistantTab] = useState<"plan" | "model3d">("plan");
   const [promptInput, setPromptInput] = useState(initialPrompt);
   const [submittedPrompt, setSubmittedPrompt] = useState(initialPrompt);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isCancellingId, setIsCancellingId] = useState<string | null>(null);
   const [aiStatus, setAiStatus] = useState<AiStatusDto | null>(null);
+  const [status3d, setStatus3d] = useState<Generation3dStatusDto | null>(null);
   const [queueHealth, setQueueHealth] = useState<JobQueueHealthDto | null>(null);
   const [socketConnected, setSocketConnected] = useState(false);
   const [jobs, setJobs] = useState<GenerationJobDto[]>([]);
+  const [generatedAssets, setGeneratedAssets] = useState<Generated3dAssetDto[]>([]);
+  const [latestGeneratedAsset, setLatestGeneratedAsset] = useState<Generated3dAssetDto | null>(
+    null
+  );
+  const [last3dRequest, setLast3dRequest] = useState<{
+    mode: Generation3dMode;
+    prompt: string;
+    imageDataUrl?: string;
+  } | null>(null);
   const [trackedJobId, setTrackedJobId] = useState<string | null>(null);
   const [jobNotice, setJobNotice] = useState<string | null>(null);
   const [planResult, setPlanResult] = useState<ScenePlanResponseDto | null>(null);
@@ -119,12 +141,24 @@ export function AiAssistantPanel({ initialPrompt = "", className = "" }: AiAssis
     (incoming: GenerationJobDto) => {
       setJobs((prev) => upsertJobList(prev, incoming));
 
+      if (incoming.status === "succeeded" && incoming.generatedAsset) {
+        const asset = incoming.generatedAsset;
+        setGeneratedAssets((prev) =>
+          prev.some((existing) => existing.assetId === asset.assetId)
+            ? prev
+            : [asset, ...prev].slice(0, 8)
+        );
+      }
+
       if (incoming.jobId !== trackedJobId) {
         return;
       }
 
       if (incoming.status === "succeeded" && incoming.result) {
         setPlanResult(incoming.result);
+        setPlanError(null);
+      } else if (incoming.status === "succeeded" && incoming.generatedAsset) {
+        setLatestGeneratedAsset(incoming.generatedAsset);
         setPlanError(null);
       } else if (incoming.status === "failed") {
         setPlanError(incoming.errorSummary ?? "Generation job failed.");
@@ -138,14 +172,20 @@ export function AiAssistantPanel({ initialPrompt = "", className = "" }: AiAssis
 
   useEffect(() => {
     let cancelled = false;
-    void Promise.allSettled([getAiStatus(), getJobQueueHealth(), listSceneJobs(sceneId, 8)]).then(
-      ([aiRes, queueRes, jobsRes]) => {
-        if (cancelled) return;
-        if (aiRes.status === "fulfilled") setAiStatus(aiRes.value);
-        if (queueRes.status === "fulfilled") setQueueHealth(queueRes.value);
-        if (jobsRes.status === "fulfilled") setJobs(jobsRes.value);
-      }
-    );
+    void Promise.allSettled([
+      getAiStatus(),
+      getGeneration3dStatus(),
+      getJobQueueHealth(),
+      listSceneJobs(sceneId, 8),
+      listGenerated3dAssets(sceneId, 8)
+    ]).then(([aiRes, status3dRes, queueRes, jobsRes, assetsRes]) => {
+      if (cancelled) return;
+      if (aiRes.status === "fulfilled") setAiStatus(aiRes.value);
+      if (status3dRes.status === "fulfilled") setStatus3d(status3dRes.value);
+      if (queueRes.status === "fulfilled") setQueueHealth(queueRes.value);
+      if (jobsRes.status === "fulfilled") setJobs(jobsRes.value);
+      if (assetsRes.status === "fulfilled") setGeneratedAssets(assetsRes.value);
+    });
 
     const subscription = subscribeToProjectJobs({
       sceneId,
@@ -223,6 +263,63 @@ export function AiAssistantPanel({ initialPrompt = "", className = "" }: AiAssis
     }
   }
 
+  async function submit3dGenerationJob(input: {
+    mode: Generation3dMode;
+    prompt: string;
+    imageDataUrl?: string;
+  }) {
+    const trimmed = input.prompt.trim();
+    if (!trimmed || isSubmitting) return;
+
+    setIsSubmitting(true);
+    setPlanError(null);
+    setApplyFeedback(null);
+    setJobNotice(null);
+    setLast3dRequest(input);
+
+    try {
+      const { job, deduplicated } = await enqueue3dGenerationJob({
+        mode: input.mode,
+        prompt: trimmed,
+        imageDataUrl: input.imageDataUrl,
+        sceneId,
+        sceneName,
+        selectedId,
+        nodes
+      });
+      setTrackedJobId(job.jobId);
+      setJobs((prev) => upsertJobList(prev, job));
+
+      if (deduplicated) {
+        setJobNotice("Attached to matching in-progress 3D generation job.");
+      }
+
+      if (job.status === "succeeded" && job.generatedAsset) {
+        setLatestGeneratedAsset(job.generatedAsset);
+      } else {
+        setLatestGeneratedAsset(null);
+      }
+    } catch (error) {
+      if (error instanceof ApiClientError && error.status === 0) {
+        setPlanError(
+          "3D generation backend is unreachable. Start the Express server on port 4000."
+        );
+      } else {
+        setPlanError(
+          error instanceof Error ? error.message : "Failed to enqueue 3D generation job."
+        );
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  function handleInsertGeneratedAsset(asset: Generated3dAssetDto) {
+    const insertedId = addGeneratedAssetNode(asset);
+    setPlanError(null);
+    setApplyFeedback(`Inserted generated GLB "${asset.name}" (${insertedId}) into scene.`);
+  }
+
   async function handleCancelJob(jobId: string) {
     setIsCancellingId(jobId);
     try {
@@ -259,11 +356,37 @@ export function AiAssistantPanel({ initialPrompt = "", className = "" }: AiAssis
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <Sparkles className="h-4 w-4 text-accent-400" />
-          <span className="text-xs font-semibold">AI Scene Assistant</span>
+          <span className="text-xs font-semibold">AI Studio Assistant</span>
+          <div className="inline-flex rounded-md border border-surface-700 bg-surface-950 p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setAssistantTab("plan")}
+              className={`cursor-pointer rounded px-2 py-0.5 font-medium transition-colors ${
+                assistantTab === "plan"
+                  ? "bg-accent-500 text-surface-950"
+                  : "text-ink-secondary hover:text-ink-primary"
+              }`}
+            >
+              Scene Plan
+            </button>
+            <button
+              type="button"
+              onClick={() => setAssistantTab("model3d")}
+              className={`cursor-pointer rounded px-2 py-0.5 font-medium transition-colors ${
+                assistantTab === "model3d"
+                  ? "bg-accent-500 text-surface-950"
+                  : "text-ink-secondary hover:text-ink-primary"
+              }`}
+            >
+              Generate 3D Model
+            </button>
+          </div>
           <Badge variant="accent">
-            {aiStatus?.provider === "ollama"
-              ? `Ollama (${aiStatus.ollamaModel}) · Async Jobs`
-              : "Schema-Validated AI · Async Jobs"}
+            {assistantTab === "plan"
+              ? aiStatus?.provider === "ollama"
+                ? `Ollama (${aiStatus.ollamaModel}) · Async Jobs`
+                : "Schema-Validated AI · Async Jobs"
+              : "Free 3D GLB Generator"}
           </Badge>
           {queueHealth && (
             <Badge variant={socketConnected ? "success" : "neutral"}>
@@ -275,48 +398,62 @@ export function AiAssistantPanel({ initialPrompt = "", className = "" }: AiAssis
             </Badge>
           )}
         </div>
-        <div className="flex flex-wrap gap-1.5">
-          {SAMPLE_PROMPT_SUGGESTIONS.map((suggestion) => (
-            <button
-              key={suggestion}
-              type="button"
-              onClick={() => setPromptInput(suggestion)}
-              className="cursor-pointer rounded-md border border-surface-700 bg-surface-950 px-2 py-0.5 text-[11px] text-ink-secondary hover:border-accent-500/40 hover:text-ink-primary"
-            >
-              {suggestion.slice(0, 34)}...
-            </button>
-          ))}
-        </div>
+        {assistantTab === "plan" && (
+          <div className="flex flex-wrap gap-1.5">
+            {SAMPLE_PROMPT_SUGGESTIONS.map((suggestion) => (
+              <button
+                key={suggestion}
+                type="button"
+                onClick={() => setPromptInput(suggestion)}
+                className="cursor-pointer rounded-md border border-surface-700 bg-surface-950 px-2 py-0.5 text-[11px] text-ink-secondary hover:border-accent-500/40 hover:text-ink-primary"
+              >
+                {suggestion.slice(0, 34)}...
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      <div className="flex gap-2">
-        <TextInput
-          aria-label="AI scene prompt input"
-          placeholder="Describe a scene change (e.g., 'Add a floor lamp and switch lighting to evening amber')..."
-          value={promptInput}
-          onChange={(e) => setPromptInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              void submitPromptJob(promptInput);
+      {assistantTab === "plan" ? (
+        <div className="flex gap-2">
+          <TextInput
+            aria-label="AI scene prompt input"
+            placeholder="Describe a scene change (e.g., 'Add a floor lamp and switch lighting to evening amber')..."
+            value={promptInput}
+            onChange={(e) => setPromptInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void submitPromptJob(promptInput);
+              }
+            }}
+          />
+          <Button
+            variant="primary"
+            onClick={() => void submitPromptJob(promptInput)}
+            disabled={!promptInput.trim() || isSubmitting}
+            icon={
+              isSubmitting || isTrackedJobActive ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Send className="h-3.5 w-3.5" />
+              )
             }
-          }}
+          >
+            {isSubmitting ? "Queueing..." : isTrackedJobActive ? "Running..." : "Generate Plan"}
+          </Button>
+        </div>
+      ) : (
+        <Generate3dPanel
+          status3d={status3d}
+          generatedAssets={generatedAssets}
+          latestAsset={latestGeneratedAsset}
+          isSubmitting={isSubmitting}
+          isJobActive={isTrackedJobActive}
+          onSubmit3d={submit3dGenerationJob}
+          onInsertAsset={handleInsertGeneratedAsset}
         />
-        <Button
-          variant="primary"
-          onClick={() => void submitPromptJob(promptInput)}
-          disabled={!promptInput.trim() || isSubmitting}
-          icon={
-            isSubmitting || isTrackedJobActive ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Send className="h-3.5 w-3.5" />
-            )
-          }
-        >
-          {isSubmitting ? "Queueing..." : isTrackedJobActive ? "Running..." : "Generate Plan"}
-        </Button>
-      </div>
+      )}
 
       {jobNotice && <p className="mt-2 text-[11px] text-accent-400">{jobNotice}</p>}
 
@@ -352,7 +489,15 @@ export function AiAssistantPanel({ initialPrompt = "", className = "" }: AiAssis
                 <Button
                   size="sm"
                   variant="secondary"
-                  onClick={() => void submitPromptJob(trackedJob.prompt)}
+                  onClick={() => {
+                    if (trackedJob.kind === "generate-3d-asset") {
+                      void submit3dGenerationJob(
+                        last3dRequest ?? { mode: "text-to-3d", prompt: trackedJob.prompt }
+                      );
+                    } else {
+                      void submitPromptJob(trackedJob.prompt);
+                    }
+                  }}
                   icon={<RotateCcw className="h-3 w-3" />}
                 >
                   Retry

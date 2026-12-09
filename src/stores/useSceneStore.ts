@@ -19,6 +19,7 @@ import { findCuratedAssetById } from "../lib/assetCatalog";
 import { executeScenePlanActions, type AiAppliedRecord } from "../lib/aiPlanExecutor";
 import { PRIMITIVE_PRESETS, sanitizeTransformPatch } from "../lib/transform";
 import type { ScenePlanResponseDto } from "../types/ai";
+import type { Generated3dAssetDto } from "../types/jobs";
 import {
   CAMERA_VIEW_PRESETS,
   cloneSceneCamera,
@@ -120,6 +121,7 @@ interface SceneStoreState {
   applyCameraPreset: (presetId: Exclude<CameraViewPresetId, "custom">) => void;
   addPrimitive: (primitive: PrimitiveKind) => string;
   addAssetFromCatalog: (assetId: string) => string | null;
+  addGeneratedAssetNode: (asset: Generated3dAssetDto) => string;
   setAssetLoadState: (nodeId: string, state: AssetLoadState) => void;
   duplicateNode: (id: string) => string | null;
   deleteNode: (id: string) => boolean;
@@ -162,6 +164,45 @@ function nextUniqueName(baseName: string, existingNodes: readonly SceneNode[]): 
     index += 1;
   }
   return `${baseName} ${index}`;
+}
+
+function createPlacedAssetNode(
+  existingNodes: readonly SceneNode[],
+  assetMeta: {
+    assetId: string;
+    name: string;
+    modelUrl: string;
+    format: "glb";
+    dimensions: string;
+    source: string;
+    license: string;
+    attribution: string;
+  }
+): SceneNode {
+  const id = nextNodeId(assetMeta.assetId);
+  const name = nextUniqueName(assetMeta.name, existingNodes);
+  const assetCount = existingNodes.filter((n) => n.kind === "asset").length;
+  const stepX = ((assetCount % 4) - 1.5) * 1.15;
+  const stepZ = Math.floor(assetCount / 4) * 1.15 - 0.35;
+
+  return {
+    id,
+    name,
+    kind: "asset",
+    parentId: null,
+    visible: true,
+    locked: false,
+    position: [Number(stepX.toFixed(2)), 0, Number(stepZ.toFixed(2))],
+    rotation: [0, 0, 0],
+    scale: [1, 1, 1],
+    assetId: assetMeta.assetId,
+    modelUrl: assetMeta.modelUrl,
+    format: assetMeta.format,
+    dimensions: assetMeta.dimensions,
+    source: assetMeta.source,
+    license: assetMeta.license,
+    attribution: assetMeta.attribution
+  };
 }
 
 const initialNodes = createStarterSceneNodes("sample-room");
@@ -644,41 +685,52 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     if (!asset) return null;
 
     const { nodes, assetLoadStates } = get();
-    const id = nextNodeId(asset.id);
-    const name = nextUniqueName(asset.name, nodes);
-    const assetCount = nodes.filter((n) => n.kind === "asset").length;
-    const stepX = ((assetCount % 4) - 1.5) * 1.15;
-    const stepZ = Math.floor(assetCount / 4) * 1.15 - 0.35;
-
-    const newNode: SceneNode = {
-      id,
-      name,
-      kind: "asset",
-      parentId: null,
-      visible: true,
-      locked: false,
-      position: [Number(stepX.toFixed(2)), 0, Number(stepZ.toFixed(2))],
-      rotation: [0, 0, 0],
-      scale: [1, 1, 1],
+    const newNode = createPlacedAssetNode(nodes, {
       assetId: asset.id,
+      name: asset.name,
       modelUrl: asset.modelUrl,
       format: asset.format,
       dimensions: asset.dimensions,
       source: asset.source,
       license: asset.license,
       attribution: asset.attribution
-    };
+    });
 
     set({
       nodes: [...nodes, newNode],
-      selectedId: id,
+      selectedId: newNode.id,
       isDirty: true,
       assetLoadStates: {
         ...assetLoadStates,
-        [id]: { status: "loading" }
+        [newNode.id]: { status: "loading" }
       }
     });
-    return id;
+    return newNode.id;
+  },
+
+  addGeneratedAssetNode: (asset) => {
+    const { nodes, assetLoadStates } = get();
+    const newNode = createPlacedAssetNode(nodes, {
+      assetId: asset.assetId,
+      name: asset.name,
+      modelUrl: asset.modelUrl,
+      format: asset.format,
+      dimensions: asset.dimensions,
+      source: asset.source,
+      license: asset.license,
+      attribution: asset.attribution
+    });
+
+    set({
+      nodes: [...nodes, newNode],
+      selectedId: newNode.id,
+      isDirty: true,
+      assetLoadStates: {
+        ...assetLoadStates,
+        [newNode.id]: { status: "loading" }
+      }
+    });
+    return newNode.id;
   },
 
   setAssetLoadState: (nodeId, nextState) => {

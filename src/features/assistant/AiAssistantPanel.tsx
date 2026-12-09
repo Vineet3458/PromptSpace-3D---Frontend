@@ -1,11 +1,15 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
+  Ban,
   Check,
   CheckCircle2,
+  Clock3,
   HelpCircle,
   History,
   Loader2,
+  Radio,
+  RotateCcw,
   Send,
   ShieldCheck,
   Sparkles,
@@ -15,11 +19,21 @@ import {
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { TextInput } from "../../components/ui/Field";
-import { generateScenePlan, getAiStatus } from "../../lib/aiApi";
+import { getAiStatus } from "../../lib/aiApi";
 import { ApiClientError } from "../../lib/apiClient";
+import { subscribeToProjectJobs } from "../../lib/jobSocket";
+import {
+  cancelSceneJob,
+  enqueueScenePlanJob,
+  getJobQueueHealth,
+  getJobStatus,
+  listSceneJobs
+} from "../../lib/jobsApi";
 import { SAMPLE_PROMPT_SUGGESTIONS } from "../../lib/sampleData";
+import { useAuthStore } from "../../stores/useAuthStore";
 import { useSceneStore } from "../../stores/useSceneStore";
 import type { AiStatusDto, ScenePlanAction, ScenePlanResponseDto } from "../../types/ai";
+import type { GenerationJobDto, JobQueueHealthDto } from "../../types/jobs";
 
 interface AiAssistantPanelProps {
   initialPrompt?: string;
@@ -45,9 +59,37 @@ function describeAction(action: ScenePlanAction): string {
   }
 }
 
+function upsertJobList(jobs: GenerationJobDto[], nextJob: GenerationJobDto): GenerationJobDto[] {
+  const existingIndex = jobs.findIndex((item) => item.jobId === nextJob.jobId);
+  if (existingIndex === -1) {
+    return [nextJob, ...jobs].slice(0, 8);
+  }
+  const updated = [...jobs];
+  updated[existingIndex] = nextJob;
+  return updated;
+}
+
+function getJobBadgeVariant(
+  status: GenerationJobDto["status"]
+): "success" | "warning" | "danger" | "accent" | "neutral" {
+  switch (status) {
+    case "succeeded":
+      return "success";
+    case "processing":
+      return "accent";
+    case "queued":
+      return "warning";
+    case "failed":
+      return "danger";
+    case "cancelled":
+      return "neutral";
+  }
+}
+
 /**
- * Interactive AI Scene Assistant docked panel (Step 10): sends prompts + live scene
- * context to `/api/ai/plan` and displays validated structured change previews or clarifications.
+ * Interactive AI Scene Assistant docked panel (Steps 10–12): enqueues async AI scene-plan jobs,
+ * streams real-time queued/processing/succeeded/failed/cancelled updates over Socket.IO,
+ * previews validated changes, and supports atomic Apply + Undo.
  */
 export function AiAssistantPanel({ initialPrompt = "", className = "" }: AiAssistantPanelProps) {
   const sceneId = useSceneStore((state) => state.sceneId);
@@ -57,55 +99,139 @@ export function AiAssistantPanel({ initialPrompt = "", className = "" }: AiAssis
   const aiHistory = useSceneStore((state) => state.aiHistory);
   const applyAiScenePlan = useSceneStore((state) => state.applyAiScenePlan);
   const revertAiPlan = useSceneStore((state) => state.revertAiPlan);
+  const authUserId = useAuthStore((state) => state.user?.id ?? null);
 
   const [promptInput, setPromptInput] = useState(initialPrompt);
   const [submittedPrompt, setSubmittedPrompt] = useState(initialPrompt);
-  const [isPlanning, setIsPlanning] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isCancellingId, setIsCancellingId] = useState<string | null>(null);
   const [aiStatus, setAiStatus] = useState<AiStatusDto | null>(null);
+  const [queueHealth, setQueueHealth] = useState<JobQueueHealthDto | null>(null);
+  const [socketConnected, setSocketConnected] = useState(false);
+  const [jobs, setJobs] = useState<GenerationJobDto[]>([]);
+  const [trackedJobId, setTrackedJobId] = useState<string | null>(null);
+  const [jobNotice, setJobNotice] = useState<string | null>(null);
   const [planResult, setPlanResult] = useState<ScenePlanResponseDto | null>(null);
   const [planError, setPlanError] = useState<string | null>(null);
   const [applyFeedback, setApplyFeedback] = useState<string | null>(null);
 
+  const applyJobSnapshot = useCallback(
+    (incoming: GenerationJobDto) => {
+      setJobs((prev) => upsertJobList(prev, incoming));
+
+      if (incoming.jobId !== trackedJobId) {
+        return;
+      }
+
+      if (incoming.status === "succeeded" && incoming.result) {
+        setPlanResult(incoming.result);
+        setPlanError(null);
+      } else if (incoming.status === "failed") {
+        setPlanError(incoming.errorSummary ?? "Generation job failed.");
+        setPlanResult(null);
+      } else if (incoming.status === "cancelled") {
+        setJobNotice("Generation job was cancelled.");
+      }
+    },
+    [trackedJobId]
+  );
+
   useEffect(() => {
     let cancelled = false;
-    void getAiStatus()
-      .then((status) => {
-        if (!cancelled) setAiStatus(status);
-      })
-      .catch(() => {
-        // Offline or unreachable handled on submit
-      });
+    void Promise.allSettled([getAiStatus(), getJobQueueHealth(), listSceneJobs(sceneId, 8)]).then(
+      ([aiRes, queueRes, jobsRes]) => {
+        if (cancelled) return;
+        if (aiRes.status === "fulfilled") setAiStatus(aiRes.value);
+        if (queueRes.status === "fulfilled") setQueueHealth(queueRes.value);
+        if (jobsRes.status === "fulfilled") setJobs(jobsRes.value);
+      }
+    );
+
+    const subscription = subscribeToProjectJobs({
+      sceneId,
+      authUserId,
+      onJobUpdate: applyJobSnapshot,
+      onConnectionChange: setSocketConnected
+    });
+
     return () => {
       cancelled = true;
+      subscription.unsubscribe();
     };
-  }, []);
+  }, [sceneId, authUserId, applyJobSnapshot]);
 
-  async function handleGeneratePlan() {
-    const trimmed = promptInput.trim();
-    if (!trimmed || isPlanning) return;
+  const trackedJob = jobs.find((item) => item.jobId === trackedJobId) ?? null;
+  const isTrackedJobActive =
+    trackedJob !== null && (trackedJob.status === "queued" || trackedJob.status === "processing");
 
-    setIsPlanning(true);
+  // Resilience fallback: if WebSocket is disconnected while a job is active, poll gently.
+  useEffect(() => {
+    if (!trackedJobId || !isTrackedJobActive || socketConnected) {
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      void getJobStatus(trackedJobId)
+        .then(applyJobSnapshot)
+        .catch(() => {
+          // Transient polling failure is non-fatal
+        });
+    }, 1500);
+
+    return () => window.clearInterval(timer);
+  }, [trackedJobId, isTrackedJobActive, socketConnected, applyJobSnapshot]);
+
+  async function submitPromptJob(promptText: string) {
+    const trimmed = promptText.trim();
+    if (!trimmed || isSubmitting) return;
+
+    setIsSubmitting(true);
     setPlanError(null);
     setApplyFeedback(null);
+    setJobNotice(null);
     setSubmittedPrompt(trimmed);
+
     try {
-      const response = await generateScenePlan({
+      const { job, deduplicated } = await enqueueScenePlanJob({
         prompt: trimmed,
         sceneId,
         sceneName,
         selectedId,
         nodes
       });
-      setPlanResult(response);
+      setTrackedJobId(job.jobId);
+      setJobs((prev) => upsertJobList(prev, job));
+
+      if (deduplicated) {
+        setJobNotice("Attached to matching in-progress job (duplicate submission prevented).");
+      }
+
+      if (job.status === "succeeded" && job.result) {
+        setPlanResult(job.result);
+      } else {
+        setPlanResult(null);
+      }
     } catch (error) {
       if (error instanceof ApiClientError && error.status === 0) {
         setPlanError("AI planner backend is unreachable. Start the Express server on port 4000.");
       } else {
-        setPlanError(error instanceof Error ? error.message : "Failed to generate scene plan.");
+        setPlanError(error instanceof Error ? error.message : "Failed to enqueue generation job.");
       }
       setPlanResult(null);
     } finally {
-      setIsPlanning(false);
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleCancelJob(jobId: string) {
+    setIsCancellingId(jobId);
+    try {
+      const cancelledJob = await cancelSceneJob(jobId);
+      applyJobSnapshot(cancelledJob);
+    } catch (error) {
+      setPlanError(error instanceof Error ? error.message : "Unable to cancel generation job.");
+    } finally {
+      setIsCancellingId(null);
     }
   }
 
@@ -131,14 +257,23 @@ export function AiAssistantPanel({ initialPrompt = "", className = "" }: AiAssis
       className={`flex-col border-t border-surface-700 bg-surface-900 p-3.5 ${className}`}
     >
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Sparkles className="h-4 w-4 text-accent-400" />
           <span className="text-xs font-semibold">AI Scene Assistant</span>
           <Badge variant="accent">
             {aiStatus?.provider === "ollama"
-              ? `Ollama (${aiStatus.ollamaModel}) · Live Apply`
-              : "Schema-Validated AI (Live Apply)"}
+              ? `Ollama (${aiStatus.ollamaModel}) · Async Jobs`
+              : "Schema-Validated AI · Async Jobs"}
           </Badge>
+          {queueHealth && (
+            <Badge variant={socketConnected ? "success" : "neutral"}>
+              <span className="inline-flex items-center gap-1">
+                <Radio className="h-3 w-3" />
+                {queueHealth.queueBackend === "bullmq" ? "BullMQ + Redis" : "Async Queue"}
+                {socketConnected ? " · Live" : ""}
+              </span>
+            </Badge>
+          )}
         </div>
         <div className="flex flex-wrap gap-1.5">
           {SAMPLE_PROMPT_SUGGESTIONS.map((suggestion) => (
@@ -163,25 +298,83 @@ export function AiAssistantPanel({ initialPrompt = "", className = "" }: AiAssis
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               e.preventDefault();
-              void handleGeneratePlan();
+              void submitPromptJob(promptInput);
             }
           }}
         />
         <Button
           variant="primary"
-          onClick={() => void handleGeneratePlan()}
-          disabled={!promptInput.trim() || isPlanning}
+          onClick={() => void submitPromptJob(promptInput)}
+          disabled={!promptInput.trim() || isSubmitting}
           icon={
-            isPlanning ? (
+            isSubmitting || isTrackedJobActive ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
               <Send className="h-3.5 w-3.5" />
             )
           }
         >
-          {isPlanning ? "Planning..." : "Generate Plan"}
+          {isSubmitting ? "Queueing..." : isTrackedJobActive ? "Running..." : "Generate Plan"}
         </Button>
       </div>
+
+      {jobNotice && <p className="mt-2 text-[11px] text-accent-400">{jobNotice}</p>}
+
+      {trackedJob && (
+        <div
+          aria-label="Active generation job status"
+          className="mt-2.5 space-y-1.5 rounded-lg border border-surface-700 bg-surface-950/90 p-2.5 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge variant={getJobBadgeVariant(trackedJob.status)}>
+                {trackedJob.status.toUpperCase()}
+              </Badge>
+              <span className="inline-flex items-center gap-1 text-[11px] text-ink-secondary">
+                <Clock3 className="h-3 w-3 text-ink-muted" />
+                Attempt {trackedJob.attempt}/{trackedJob.maxAttempts}
+              </span>
+              <span className="text-[11px] text-ink-muted">ID: {trackedJob.jobId}</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {isTrackedJobActive && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={isCancellingId === trackedJob.jobId}
+                  onClick={() => void handleCancelJob(trackedJob.jobId)}
+                  icon={<Ban className="h-3 w-3" />}
+                >
+                  {isCancellingId === trackedJob.jobId ? "Cancelling..." : "Cancel Job"}
+                </Button>
+              )}
+              {(trackedJob.status === "failed" || trackedJob.status === "cancelled") && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => void submitPromptJob(trackedJob.prompt)}
+                  icon={<RotateCcw className="h-3 w-3" />}
+                >
+                  Retry
+                </Button>
+              )}
+            </div>
+          </div>
+          <p className="text-[11px] text-ink-primary">{trackedJob.stage}</p>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-800">
+            <div
+              className={`h-full transition-all duration-300 ${
+                trackedJob.status === "failed"
+                  ? "bg-status-danger"
+                  : trackedJob.status === "cancelled"
+                    ? "bg-ink-muted"
+                    : "bg-accent-500"
+              }`}
+              style={{ width: `${Math.min(100, Math.max(4, trackedJob.progress))}%` }}
+            />
+          </div>
+        </div>
+      )}
 
       {planError && (
         <div

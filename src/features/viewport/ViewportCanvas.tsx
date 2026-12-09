@@ -1,27 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Canvas } from "@react-three/fiber";
-import { Axis3D, Grid3x3, RotateCcw } from "lucide-react";
+import { Axis3D, Camera, Grid3x3, RotateCcw } from "lucide-react";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { ErrorState } from "../../components/ui/StatePanel";
+import { CAMERA_VIEW_PRESETS } from "../../lib/visualPresets";
 import { useSceneStore } from "../../stores/useSceneStore";
-import { SceneContent, type ViewportProjection } from "./SceneContent";
+import { SceneContent } from "./SceneContent";
 import { ViewportErrorBoundary } from "./ViewportErrorBoundary";
 import { detectWebGLSupport } from "./webgl";
 
-interface ViewportCanvasProps {
-  projection: ViewportProjection;
-}
-
 /**
  * Interactive Three.js / React Three Fiber viewport container.
- * Synchronizes object selection & gizmo transforms with `useSceneStore` and handles WebGL safety.
+ * Synchronizes object selection, gizmos, dynamic lighting, environment, and camera presets.
  */
-export function ViewportCanvas({ projection }: ViewportCanvasProps) {
+export function ViewportCanvas() {
   const [webglSupport, setWebglSupport] = useState(() => detectWebGLSupport());
   const [contextLost, setContextLost] = useState(false);
   const [canvasKey, setCanvasKey] = useState(0);
-  const [resetSignal, setResetSignal] = useState(0);
   const [showGrid, setShowGrid] = useState(true);
   const [showAxes, setShowAxes] = useState(true);
 
@@ -29,7 +25,9 @@ export function ViewportCanvas({ projection }: ViewportCanvasProps) {
   const selectedId = useSceneStore((state) => state.selectedId);
   const transformMode = useSceneStore((state) => state.transformMode);
   const snapEnabled = useSceneStore((state) => state.snapEnabled);
+  const camera = useSceneStore((state) => state.camera);
   const selectNode = useSceneStore((state) => state.selectNode);
+  const applyCameraPreset = useSceneStore((state) => state.applyCameraPreset);
   const selectedNode = nodes.find((node) => node.id === selectedId) ?? null;
 
   const canvasElementRef = useRef<HTMLCanvasElement | null>(null);
@@ -40,7 +38,6 @@ export function ViewportCanvas({ projection }: ViewportCanvasProps) {
       isDraggingGizmoRef.current = true;
       return;
     }
-    // Defer reset so the pointerup/click completing a gizmo drag does not trigger deselection
     window.setTimeout(() => {
       isDraggingGizmoRef.current = false;
     }, 0);
@@ -117,10 +114,8 @@ export function ViewportCanvas({ projection }: ViewportCanvasProps) {
           }}
         >
           <SceneContent
-            projection={projection}
             showGrid={showGrid}
             showAxes={showAxes}
-            resetSignal={resetSignal}
             isDraggingGizmoRef={isDraggingGizmoRef}
             onGizmoDragStateChange={handleGizmoDragStateChange}
           />
@@ -129,8 +124,10 @@ export function ViewportCanvas({ projection }: ViewportCanvasProps) {
 
       {/* Top-left Status Badges */}
       <div className="pointer-events-none absolute top-3 left-3 flex flex-wrap items-center gap-2">
-        <Badge variant="accent">R3F Viewport (Step 4)</Badge>
-        <Badge variant="neutral">Camera: {projection}</Badge>
+        <Badge variant="accent">R3F Viewport</Badge>
+        <Badge variant="neutral">
+          Camera: {camera.projection} · {camera.preset}
+        </Badge>
         <Badge variant="neutral">
           Gizmo: {transformMode}
           {snapEnabled ? " · Snap" : ""}
@@ -145,7 +142,26 @@ export function ViewportCanvas({ projection }: ViewportCanvasProps) {
       </div>
 
       {/* Top-right Viewport Controls */}
-      <div className="absolute top-3 right-3 flex flex-wrap items-center gap-1.5 rounded-lg border border-surface-700 bg-surface-900/90 p-1 backdrop-blur">
+      <div className="absolute top-3 right-3 flex flex-wrap items-center gap-1 rounded-lg border border-surface-700 bg-surface-900/90 p-1 backdrop-blur">
+        <span className="hidden items-center gap-1 px-1.5 text-[11px] text-ink-muted sm:inline-flex">
+          <Camera className="h-3 w-3" />
+        </span>
+        {CAMERA_VIEW_PRESETS.map((preset) => (
+          <button
+            key={preset.id}
+            type="button"
+            onClick={() => applyCameraPreset(preset.id)}
+            title={`Switch to ${preset.label} view preset`}
+            className={`cursor-pointer rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+              camera.preset === preset.id
+                ? "bg-surface-800 text-accent-400"
+                : "text-ink-secondary hover:text-ink-primary"
+            }`}
+          >
+            {preset.label}
+          </button>
+        ))}
+        <span className="mx-0.5 h-4 w-px bg-surface-700" aria-hidden="true" />
         <Button
           size="sm"
           variant={showGrid ? "secondary" : "ghost"}
@@ -169,8 +185,8 @@ export function ViewportCanvas({ projection }: ViewportCanvasProps) {
         <Button
           size="sm"
           variant="ghost"
-          onClick={() => setResetSignal((prev) => prev + 1)}
-          title="Reset camera to default view"
+          onClick={() => applyCameraPreset("isometric")}
+          title="Reset camera to default Isometric view"
           icon={<RotateCcw className="h-3.5 w-3.5" />}
         >
           Reset View

@@ -17,7 +17,37 @@ import {
 import { createStarterSceneNodes } from "../lib/starterScene";
 import { findCuratedAssetById } from "../lib/assetCatalog";
 import { PRIMITIVE_PRESETS, sanitizeTransformPatch } from "../lib/transform";
-import type { PrimitiveKind, SceneNode, TransformMode, Vec3 } from "../types/scene";
+import {
+  CAMERA_VIEW_PRESETS,
+  cloneSceneCamera,
+  cloneSceneEnvironment,
+  cloneSceneLighting,
+  DEFAULT_SCENE_CAMERA,
+  DEFAULT_SCENE_ENVIRONMENT,
+  DEFAULT_SCENE_LIGHTING,
+  ENVIRONMENT_PRESETS,
+  MATERIAL_PRESETS
+} from "../lib/visualPresets";
+import type {
+  CameraViewPresetId,
+  PrimitiveKind,
+  SceneCameraSettings,
+  SceneEnvironmentSettings,
+  SceneLightingSettings,
+  SceneMaterial,
+  SceneNode,
+  TransformMode,
+  Vec3
+} from "../types/scene";
+
+function clampFinite(value: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, value));
+}
+
+function isValidHexColor(value: string): boolean {
+  return /^#[0-9a-fA-F]{6}$/.test(value);
+}
 
 export type StarterSceneMode = "blank" | "sample-room";
 
@@ -55,6 +85,10 @@ interface SceneStoreState {
   storageError: string | null;
   recoveryCandidate: SceneDocument | null;
   assetLoadStates: Record<string, AssetLoadState>;
+  environment: SceneEnvironmentSettings;
+  lighting: SceneLightingSettings;
+  camera: SceneCameraSettings;
+  cameraSyncNonce: number;
 
   initializeScene: (input: InitializeSceneInput) => void;
   loadRemoteScene: (projectId: string) => Promise<void>;
@@ -65,6 +99,22 @@ interface SceneStoreState {
   toggleVisibility: (id: string) => void;
   toggleLock: (id: string) => void;
   updateNodeTransform: (id: string, patch: TransformPatch) => boolean;
+  updateNodeMaterial: (id: string, patch: Partial<SceneMaterial>) => boolean;
+  clearAssetMaterial: (id: string) => boolean;
+  applyMaterialPreset: (id: string, presetId: string) => boolean;
+  updateEnvironment: (patch: Partial<SceneEnvironmentSettings>) => void;
+  applyEnvironmentPreset: (presetId: string) => void;
+  updateLighting: (patch: {
+    ambient?: Partial<SceneLightingSettings["ambient"]>;
+    hemisphere?: Partial<SceneLightingSettings["hemisphere"]>;
+    keyLight?: Partial<SceneLightingSettings["keyLight"]>;
+    fillLight?: Partial<SceneLightingSettings["fillLight"]>;
+  }) => void;
+  updateCamera: (
+    patch: Partial<SceneCameraSettings>,
+    options?: { applyToViewport?: boolean; markDirty?: boolean }
+  ) => void;
+  applyCameraPreset: (presetId: Exclude<CameraViewPresetId, "custom">) => void;
   addPrimitive: (primitive: PrimitiveKind) => string;
   addAssetFromCatalog: (assetId: string) => string | null;
   setAssetLoadState: (nodeId: string, state: AssetLoadState) => void;
@@ -128,6 +178,10 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
   storageError: null,
   recoveryCandidate: null,
   assetLoadStates: {},
+  environment: cloneSceneEnvironment(DEFAULT_SCENE_ENVIRONMENT),
+  lighting: cloneSceneLighting(DEFAULT_SCENE_LIGHTING),
+  camera: cloneSceneCamera(DEFAULT_SCENE_CAMERA),
+  cameraSyncNonce: 0,
 
   initializeScene: ({ sceneId, sceneName, starterMode }) => {
     const loaded = loadLocalScene(sceneId);
@@ -135,29 +189,37 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
 
     if (loaded.status === "found") {
       const hasNewerDraft = draft !== null && draft.updatedAt > loaded.document.updatedAt;
-      set({
+      set((state) => ({
         sceneId,
         sceneName: loaded.document.sceneName,
         starterMode: loaded.document.starterMode,
         nodes: loaded.document.nodes,
         selectedId: loaded.document.selectedId,
+        environment: cloneSceneEnvironment(loaded.document.environment),
+        lighting: cloneSceneLighting(loaded.document.lighting),
+        camera: cloneSceneCamera(loaded.document.camera),
+        cameraSyncNonce: state.cameraSyncNonce + 1,
         transformMode: "translate",
         isDirty: false,
         syncTarget: "local",
         lastSavedAt: loaded.document.updatedAt,
         storageError: null,
         recoveryCandidate: hasNewerDraft ? draft : null
-      });
+      }));
       return;
     }
 
     const nextNodes = createStarterSceneNodes(starterMode);
-    set({
+    set((state) => ({
       sceneId,
       sceneName,
       starterMode,
       nodes: nextNodes,
       selectedId: starterMode === "blank" ? null : (nextNodes[1]?.id ?? null),
+      environment: cloneSceneEnvironment(DEFAULT_SCENE_ENVIRONMENT),
+      lighting: cloneSceneLighting(DEFAULT_SCENE_LIGHTING),
+      camera: cloneSceneCamera(DEFAULT_SCENE_CAMERA),
+      cameraSyncNonce: state.cameraSyncNonce + 1,
       transformMode: "translate",
       isDirty: false,
       syncTarget: "local",
@@ -168,7 +230,7 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
           : null,
       recoveryCandidate: draft,
       assetLoadStates: {}
-    });
+    }));
   },
 
   loadRemoteScene: async (projectId) => {
@@ -187,7 +249,10 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
         starterMode: remote.scene.starterMode,
         updatedAt: remote.updatedAt,
         selectedId: remote.scene.selectedId,
-        nodes: remote.scene.nodes
+        nodes: remote.scene.nodes,
+        environment: remote.scene.environment,
+        lighting: remote.scene.lighting,
+        camera: remote.scene.camera
       });
 
       if (!validated.ok) {
@@ -198,17 +263,21 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       const draft = loadRecoverySnapshot(projectId);
       const hasNewerDraft = draft !== null && draft.updatedAt > validated.document.updatedAt;
 
-      set({
+      set((state) => ({
         sceneName: validated.document.sceneName,
         starterMode: validated.document.starterMode,
         nodes: validated.document.nodes,
         selectedId: validated.document.selectedId,
+        environment: cloneSceneEnvironment(validated.document.environment),
+        lighting: cloneSceneLighting(validated.document.lighting),
+        camera: cloneSceneCamera(validated.document.camera),
+        cameraSyncNonce: state.cameraSyncNonce + 1,
         isDirty: false,
         syncTarget: "backend",
         lastSavedAt: validated.document.updatedAt,
         storageError: null,
         recoveryCandidate: hasNewerDraft ? draft : null
-      });
+      }));
     } catch (error) {
       if (
         error instanceof ApiClientError &&
@@ -287,6 +356,238 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       isDirty: true
     });
     return true;
+  },
+
+  updateNodeMaterial: (id, patch) => {
+    const { nodes } = get();
+    const nodeMap = buildNodeMap(nodes);
+    const target = nodeMap.get(id);
+    if (!target || target.kind === "group" || isEffectivelyLocked(id, nodeMap)) {
+      return false;
+    }
+
+    const baseMaterial: SceneMaterial = target.material ?? {
+      color: "#cbd5e1",
+      roughness: 0.5,
+      metalness: 0.1,
+      label: "Custom Override"
+    };
+
+    const nextMaterial: SceneMaterial = {
+      color: patch.color && isValidHexColor(patch.color) ? patch.color : baseMaterial.color,
+      roughness:
+        patch.roughness !== undefined
+          ? clampFinite(patch.roughness, 0, 1, baseMaterial.roughness)
+          : baseMaterial.roughness,
+      metalness:
+        patch.metalness !== undefined
+          ? clampFinite(patch.metalness, 0, 1, baseMaterial.metalness)
+          : baseMaterial.metalness,
+      label: patch.label?.trim() ? patch.label.trim().slice(0, 80) : baseMaterial.label
+    };
+
+    set({
+      nodes: nodes.map((node) =>
+        node.id === id && node.kind !== "group" ? { ...node, material: nextMaterial } : node
+      ),
+      isDirty: true
+    });
+    return true;
+  },
+
+  clearAssetMaterial: (id) => {
+    const { nodes } = get();
+    const nodeMap = buildNodeMap(nodes);
+    const target = nodeMap.get(id);
+    if (!target || target.kind !== "asset" || isEffectivelyLocked(id, nodeMap)) {
+      return false;
+    }
+    set({
+      nodes: nodes.map((node) => {
+        if (node.id !== id || node.kind !== "asset") return node;
+        const copy = { ...node };
+        delete copy.material;
+        return copy;
+      }),
+      isDirty: true
+    });
+    return true;
+  },
+
+  applyMaterialPreset: (id, presetId) => {
+    const preset = MATERIAL_PRESETS.find((item) => item.id === presetId);
+    if (!preset) return false;
+    return get().updateNodeMaterial(id, preset.material);
+  },
+
+  updateEnvironment: (patch) => {
+    set((state) => {
+      const prev = state.environment;
+      return {
+        environment: {
+          backgroundColor:
+            patch.backgroundColor && isValidHexColor(patch.backgroundColor)
+              ? patch.backgroundColor
+              : prev.backgroundColor,
+          groundColor:
+            patch.groundColor && isValidHexColor(patch.groundColor)
+              ? patch.groundColor
+              : prev.groundColor,
+          fogEnabled: patch.fogEnabled ?? prev.fogEnabled,
+          fogColor:
+            patch.fogColor && isValidHexColor(patch.fogColor) ? patch.fogColor : prev.fogColor,
+          fogNear:
+            patch.fogNear !== undefined
+              ? clampFinite(patch.fogNear, 1, 120, prev.fogNear)
+              : prev.fogNear,
+          fogFar:
+            patch.fogFar !== undefined
+              ? clampFinite(patch.fogFar, 5, 240, prev.fogFar)
+              : prev.fogFar
+        },
+        isDirty: true
+      };
+    });
+  },
+
+  applyEnvironmentPreset: (presetId) => {
+    const preset = ENVIRONMENT_PRESETS.find((item) => item.id === presetId);
+    if (!preset) return;
+    set({
+      environment: cloneSceneEnvironment(preset.environment),
+      lighting: cloneSceneLighting(preset.lighting),
+      isDirty: true
+    });
+  },
+
+  updateLighting: (patch) => {
+    set((state) => {
+      const prev = state.lighting;
+      return {
+        lighting: {
+          ambient: patch.ambient
+            ? {
+                enabled: patch.ambient.enabled ?? prev.ambient.enabled,
+                color:
+                  patch.ambient.color && isValidHexColor(patch.ambient.color)
+                    ? patch.ambient.color
+                    : prev.ambient.color,
+                intensity:
+                  patch.ambient.intensity !== undefined
+                    ? clampFinite(patch.ambient.intensity, 0, 3, prev.ambient.intensity)
+                    : prev.ambient.intensity
+              }
+            : prev.ambient,
+          hemisphere: patch.hemisphere
+            ? {
+                enabled: patch.hemisphere.enabled ?? prev.hemisphere.enabled,
+                skyColor:
+                  patch.hemisphere.skyColor && isValidHexColor(patch.hemisphere.skyColor)
+                    ? patch.hemisphere.skyColor
+                    : prev.hemisphere.skyColor,
+                groundColor:
+                  patch.hemisphere.groundColor && isValidHexColor(patch.hemisphere.groundColor)
+                    ? patch.hemisphere.groundColor
+                    : prev.hemisphere.groundColor,
+                intensity:
+                  patch.hemisphere.intensity !== undefined
+                    ? clampFinite(patch.hemisphere.intensity, 0, 3, prev.hemisphere.intensity)
+                    : prev.hemisphere.intensity
+              }
+            : prev.hemisphere,
+          keyLight: patch.keyLight
+            ? {
+                type: patch.keyLight.type ?? prev.keyLight.type,
+                enabled: patch.keyLight.enabled ?? prev.keyLight.enabled,
+                color:
+                  patch.keyLight.color && isValidHexColor(patch.keyLight.color)
+                    ? patch.keyLight.color
+                    : prev.keyLight.color,
+                intensity:
+                  patch.keyLight.intensity !== undefined
+                    ? clampFinite(patch.keyLight.intensity, 0, 5, prev.keyLight.intensity)
+                    : prev.keyLight.intensity,
+                position: patch.keyLight.position
+                  ? ([
+                      clampFinite(patch.keyLight.position[0], -80, 80, prev.keyLight.position[0]),
+                      clampFinite(patch.keyLight.position[1], 0.2, 80, prev.keyLight.position[1]),
+                      clampFinite(patch.keyLight.position[2], -80, 80, prev.keyLight.position[2])
+                    ] as Vec3)
+                  : prev.keyLight.position,
+                castShadow: patch.keyLight.castShadow ?? prev.keyLight.castShadow
+              }
+            : prev.keyLight,
+          fillLight: patch.fillLight
+            ? {
+                enabled: patch.fillLight.enabled ?? prev.fillLight.enabled,
+                color:
+                  patch.fillLight.color && isValidHexColor(patch.fillLight.color)
+                    ? patch.fillLight.color
+                    : prev.fillLight.color,
+                intensity:
+                  patch.fillLight.intensity !== undefined
+                    ? clampFinite(patch.fillLight.intensity, 0, 3, prev.fillLight.intensity)
+                    : prev.fillLight.intensity,
+                position: patch.fillLight.position
+                  ? ([
+                      clampFinite(patch.fillLight.position[0], -80, 80, prev.fillLight.position[0]),
+                      clampFinite(patch.fillLight.position[1], 0.2, 80, prev.fillLight.position[1]),
+                      clampFinite(patch.fillLight.position[2], -80, 80, prev.fillLight.position[2])
+                    ] as Vec3)
+                  : prev.fillLight.position
+              }
+            : prev.fillLight
+        },
+        isDirty: true
+      };
+    });
+  },
+
+  updateCamera: (patch, options) => {
+    const applyToViewport = options?.applyToViewport ?? true;
+    const markDirty = options?.markDirty ?? true;
+    set((state) => {
+      const prev = state.camera;
+      const nextCamera: SceneCameraSettings = {
+        projection: patch.projection ?? prev.projection,
+        fov: patch.fov !== undefined ? clampFinite(patch.fov, 20, 90, prev.fov) : prev.fov,
+        orthoZoom:
+          patch.orthoZoom !== undefined
+            ? clampFinite(patch.orthoZoom, 20, 200, prev.orthoZoom)
+            : prev.orthoZoom,
+        preset: patch.preset ?? prev.preset,
+        position: patch.position
+          ? ([
+              clampFinite(patch.position[0], -200, 200, prev.position[0]),
+              clampFinite(patch.position[1], -200, 200, prev.position[1]),
+              clampFinite(patch.position[2], -200, 200, prev.position[2])
+            ] as Vec3)
+          : prev.position,
+        target: patch.target
+          ? ([
+              clampFinite(patch.target[0], -200, 200, prev.target[0]),
+              clampFinite(patch.target[1], -200, 200, prev.target[1]),
+              clampFinite(patch.target[2], -200, 200, prev.target[2])
+            ] as Vec3)
+          : prev.target
+      };
+
+      return {
+        camera: nextCamera,
+        cameraSyncNonce: applyToViewport ? state.cameraSyncNonce + 1 : state.cameraSyncNonce,
+        isDirty: markDirty ? true : state.isDirty
+      };
+    });
+  },
+
+  applyCameraPreset: (presetId) => {
+    const preset = CAMERA_VIEW_PRESETS.find((item) => item.id === presetId);
+    if (!preset) return;
+    get().updateCamera({
+      preset: preset.id,
+      position: [...preset.position] as Vec3,
+      target: [...preset.target] as Vec3
+    });
   },
 
   addPrimitive: (primitive) => {
@@ -497,7 +798,8 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
           dimensions: item.dimensions,
           source: item.source,
           license: item.license,
-          attribution: item.attribution
+          attribution: item.attribution,
+          ...(item.material ? { material: { ...item.material } } : {})
         };
       }
       return { ...baseClone, kind: "group" };
@@ -536,13 +838,17 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
   },
 
   saveToLocal: () => {
-    const { sceneId, sceneName, starterMode, selectedId, nodes } = get();
+    const { sceneId, sceneName, starterMode, selectedId, nodes, environment, lighting, camera } =
+      get();
     const doc = serializeSceneDocument({
       sceneId,
       sceneName,
       starterMode,
       selectedId,
-      nodes
+      nodes,
+      environment,
+      lighting,
+      camera
     });
 
     const result = saveLocalScene(doc);
@@ -563,13 +869,17 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
   },
 
   saveScene: async () => {
-    const { sceneId, sceneName, starterMode, selectedId, nodes } = get();
+    const { sceneId, sceneName, starterMode, selectedId, nodes, environment, lighting, camera } =
+      get();
     const doc = serializeSceneDocument({
       sceneId,
       sceneName,
       starterMode,
       selectedId,
-      nodes
+      nodes,
+      environment,
+      lighting,
+      camera
     });
 
     set({ isSyncing: true, storageError: null });
@@ -583,6 +893,9 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
           starterMode: doc.starterMode,
           selectedId: doc.selectedId,
           nodes: doc.nodes,
+          environment: doc.environment,
+          lighting: doc.lighting,
+          camera: doc.camera,
           updatedAt: doc.updatedAt
         }
       });
@@ -627,7 +940,17 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
   },
 
   persistRecoveryDraft: () => {
-    const { sceneId, sceneName, starterMode, selectedId, nodes, isDirty } = get();
+    const {
+      sceneId,
+      sceneName,
+      starterMode,
+      selectedId,
+      nodes,
+      environment,
+      lighting,
+      camera,
+      isDirty
+    } = get();
     if (!isDirty) return;
 
     const doc = serializeSceneDocument({
@@ -635,7 +958,10 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       sceneName,
       starterMode,
       selectedId,
-      nodes
+      nodes,
+      environment,
+      lighting,
+      camera
     });
     saveRecoverySnapshot(doc);
   },
@@ -645,14 +971,18 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     if (!recoveryCandidate) return false;
 
     clearRecoverySnapshot(sceneId);
-    set({
+    set((state) => ({
       nodes: recoveryCandidate.nodes,
       selectedId: recoveryCandidate.selectedId,
       starterMode: recoveryCandidate.starterMode,
+      environment: cloneSceneEnvironment(recoveryCandidate.environment),
+      lighting: cloneSceneLighting(recoveryCandidate.lighting),
+      camera: cloneSceneCamera(recoveryCandidate.camera),
+      cameraSyncNonce: state.cameraSyncNonce + 1,
       isDirty: true,
       recoveryCandidate: null,
       storageError: null
-    });
+    }));
     return true;
   },
 
@@ -667,25 +997,33 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       return result;
     }
 
-    set({
+    set((state) => ({
       nodes: result.document.nodes,
       selectedId: result.document.selectedId,
       starterMode: result.document.starterMode,
+      environment: cloneSceneEnvironment(result.document.environment),
+      lighting: cloneSceneLighting(result.document.lighting),
+      camera: cloneSceneCamera(result.document.camera),
+      cameraSyncNonce: state.cameraSyncNonce + 1,
       isDirty: true,
       storageError: null,
       recoveryCandidate: null
-    });
+    }));
     return { ok: true };
   },
 
   exportSceneJson: () => {
-    const { sceneId, sceneName, starterMode, selectedId, nodes } = get();
+    const { sceneId, sceneName, starterMode, selectedId, nodes, environment, lighting, camera } =
+      get();
     const doc = serializeSceneDocument({
       sceneId,
       sceneName,
       starterMode,
       selectedId,
-      nodes
+      nodes,
+      environment,
+      lighting,
+      camera
     });
     return JSON.stringify(doc, null, 2);
   },
@@ -694,15 +1032,19 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     const { sceneId, starterMode, lastSavedAt } = get();
     const nextNodes = createStarterSceneNodes(starterMode);
     clearRecoverySnapshot(sceneId);
-    set({
+    set((state) => ({
       nodes: nextNodes,
       selectedId: starterMode === "blank" ? null : (nextNodes[1]?.id ?? null),
+      environment: cloneSceneEnvironment(DEFAULT_SCENE_ENVIRONMENT),
+      lighting: cloneSceneLighting(DEFAULT_SCENE_LIGHTING),
+      camera: cloneSceneCamera(DEFAULT_SCENE_CAMERA),
+      cameraSyncNonce: state.cameraSyncNonce + 1,
       transformMode: "translate",
       isDirty: lastSavedAt !== null,
       storageError: null,
       recoveryCandidate: null,
       assetLoadStates: {}
-    });
+    }));
   },
 
   clearStorageError: () => {

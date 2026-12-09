@@ -1,6 +1,19 @@
 import { z } from "zod";
 import { TRANSFORM_BOUNDS } from "./transform";
-import type { SceneNode } from "../types/scene";
+import {
+  cloneSceneCamera,
+  cloneSceneEnvironment,
+  cloneSceneLighting,
+  DEFAULT_SCENE_CAMERA,
+  DEFAULT_SCENE_ENVIRONMENT,
+  DEFAULT_SCENE_LIGHTING
+} from "./visualPresets";
+import type {
+  SceneCameraSettings,
+  SceneEnvironmentSettings,
+  SceneLightingSettings,
+  SceneNode
+} from "../types/scene";
 
 export const SCENE_SCHEMA_VERSION = 1 as const;
 
@@ -26,11 +39,67 @@ const scaleVec3Schema = z.tuple([
 
 const primitiveKindSchema = z.enum(["box", "sphere", "cylinder", "cone", "torus", "plane"]);
 
+const hexColorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/, "Color must be a 6-digit hex code.");
+
 const sceneMaterialSchema = z.object({
-  color: z.string().regex(/^#[0-9a-fA-F]{6}$/, "Material color must be a 6-digit hex code."),
+  color: hexColorSchema,
   roughness: finiteNumber.min(0).max(1),
   metalness: finiteNumber.min(0).max(1),
   label: z.string().trim().min(1).max(80)
+});
+
+const sceneEnvironmentSchema = z.object({
+  backgroundColor: hexColorSchema.default(DEFAULT_SCENE_ENVIRONMENT.backgroundColor),
+  groundColor: hexColorSchema.default(DEFAULT_SCENE_ENVIRONMENT.groundColor),
+  fogEnabled: z.boolean().default(DEFAULT_SCENE_ENVIRONMENT.fogEnabled),
+  fogColor: hexColorSchema.default(DEFAULT_SCENE_ENVIRONMENT.fogColor),
+  fogNear: finiteNumber.min(1).max(120).default(DEFAULT_SCENE_ENVIRONMENT.fogNear),
+  fogFar: finiteNumber.min(5).max(240).default(DEFAULT_SCENE_ENVIRONMENT.fogFar)
+});
+
+const sceneLightingSchema = z.object({
+  ambient: z
+    .object({
+      enabled: z.boolean().default(true),
+      color: hexColorSchema.default("#ffffff"),
+      intensity: finiteNumber.min(0).max(3).default(0.45)
+    })
+    .default(DEFAULT_SCENE_LIGHTING.ambient),
+  hemisphere: z
+    .object({
+      enabled: z.boolean().default(true),
+      skyColor: hexColorSchema.default("#dbeafe"),
+      groundColor: hexColorSchema.default("#0f172a"),
+      intensity: finiteNumber.min(0).max(3).default(0.55)
+    })
+    .default(DEFAULT_SCENE_LIGHTING.hemisphere),
+  keyLight: z
+    .object({
+      type: z.enum(["directional", "point", "spot"]).default("directional"),
+      enabled: z.boolean().default(true),
+      color: hexColorSchema.default("#ffffff"),
+      intensity: finiteNumber.min(0).max(5).default(1.35),
+      position: positionVec3Schema.default(DEFAULT_SCENE_LIGHTING.keyLight.position),
+      castShadow: z.boolean().default(true)
+    })
+    .default(DEFAULT_SCENE_LIGHTING.keyLight),
+  fillLight: z
+    .object({
+      enabled: z.boolean().default(true),
+      color: hexColorSchema.default("#93c5fd"),
+      intensity: finiteNumber.min(0).max(3).default(0.4),
+      position: positionVec3Schema.default(DEFAULT_SCENE_LIGHTING.fillLight.position)
+    })
+    .default(DEFAULT_SCENE_LIGHTING.fillLight)
+});
+
+const sceneCameraSchema = z.object({
+  projection: z.enum(["perspective", "orthographic"]).default("perspective"),
+  fov: finiteNumber.min(20).max(90).default(DEFAULT_SCENE_CAMERA.fov),
+  orthoZoom: finiteNumber.min(20).max(200).default(DEFAULT_SCENE_CAMERA.orthoZoom),
+  preset: z.enum(["isometric", "front", "side", "top", "custom"]).default("isometric"),
+  position: positionVec3Schema.default(DEFAULT_SCENE_CAMERA.position),
+  target: positionVec3Schema.default(DEFAULT_SCENE_CAMERA.target)
 });
 
 const baseNodeShape = {
@@ -78,7 +147,8 @@ const sceneAssetNodeSchema = z.object({
   dimensions: z.string().trim().min(1).max(120),
   source: z.string().trim().min(1).max(200),
   license: z.string().trim().min(1).max(80),
-  attribution: z.string().trim().min(1).max(240)
+  attribution: z.string().trim().min(1).max(240),
+  material: sceneMaterialSchema.optional()
 });
 
 export const sceneNodeSchema = z.discriminatedUnion("kind", [
@@ -94,7 +164,10 @@ export const sceneDocumentSchema = z.object({
   starterMode: z.enum(["blank", "sample-room"]).default("sample-room"),
   updatedAt: z.string().min(1),
   selectedId: z.string().trim().min(1).nullable().default(null),
-  nodes: z.array(sceneNodeSchema).max(2000)
+  nodes: z.array(sceneNodeSchema).max(2000),
+  environment: sceneEnvironmentSchema.default(DEFAULT_SCENE_ENVIRONMENT),
+  lighting: sceneLightingSchema.default(DEFAULT_SCENE_LIGHTING),
+  camera: sceneCameraSchema.default(DEFAULT_SCENE_CAMERA)
 });
 
 export type SceneDocument = z.infer<typeof sceneDocumentSchema>;
@@ -111,6 +184,9 @@ function cloneNode(node: SceneNode): SceneNode {
   if (node.kind === "mesh") {
     return { ...node, ...base, material: { ...node.material } };
   }
+  if (node.kind === "asset" && node.material) {
+    return { ...node, ...base, material: { ...node.material } };
+  }
   return { ...node, ...base };
 }
 
@@ -121,6 +197,9 @@ export function serializeSceneDocument(input: {
   starterMode: "blank" | "sample-room";
   selectedId: string | null;
   nodes: readonly SceneNode[];
+  environment?: SceneEnvironmentSettings;
+  lighting?: SceneLightingSettings;
+  camera?: SceneCameraSettings;
 }): SceneDocument {
   return {
     schemaVersion: SCENE_SCHEMA_VERSION,
@@ -129,7 +208,10 @@ export function serializeSceneDocument(input: {
     starterMode: input.starterMode,
     updatedAt: new Date().toISOString(),
     selectedId: input.selectedId,
-    nodes: input.nodes.map(cloneNode)
+    nodes: input.nodes.map(cloneNode),
+    environment: cloneSceneEnvironment(input.environment ?? DEFAULT_SCENE_ENVIRONMENT),
+    lighting: cloneSceneLighting(input.lighting ?? DEFAULT_SCENE_LIGHTING),
+    camera: cloneSceneCamera(input.camera ?? DEFAULT_SCENE_CAMERA)
   };
 }
 
@@ -194,7 +276,10 @@ export function validateSceneDocument(raw: unknown): SceneValidationResult {
     document: {
       ...doc,
       selectedId: normalizedSelectedId,
-      nodes: doc.nodes.map(cloneNode)
+      nodes: doc.nodes.map(cloneNode),
+      environment: cloneSceneEnvironment(doc.environment),
+      lighting: cloneSceneLighting(doc.lighting),
+      camera: cloneSceneCamera(doc.camera)
     }
   };
 }

@@ -187,4 +187,65 @@ describe("sceneSchema & localPersistence", () => {
     };
     expect(validateSceneDocument(unsafe).ok).toBe(false);
   });
+
+  it("serializes and validates environment, lighting, and camera settings with backward-compatible defaults", () => {
+    const nodes = createStarterSceneNodes("sample-room");
+    const serialized = serializeSceneDocument({
+      sceneId: "studio-lighting",
+      sceneName: "Lighting Studio",
+      starterMode: "sample-room",
+      selectedId: null,
+      nodes,
+      environment: {
+        backgroundColor: "#120e16",
+        groundColor: "#1b1424",
+        fogEnabled: false,
+        fogColor: "#120e16",
+        fogNear: 16,
+        fogFar: 42
+      },
+      lighting: {
+        ambient: { enabled: true, color: "#fed7aa", intensity: 0.35 },
+        hemisphere: { enabled: true, skyColor: "#fbbf24", groundColor: "#1e1b4b", intensity: 0.45 },
+        keyLight: {
+          type: "spot",
+          enabled: true,
+          color: "#fbbf24",
+          intensity: 2.2,
+          position: [4, 8, 4],
+          castShadow: true
+        },
+        fillLight: { enabled: true, color: "#818cf8", intensity: 0.55, position: [-5, 4, -4] }
+      },
+      camera: {
+        projection: "perspective",
+        fov: 35,
+        orthoZoom: 80,
+        preset: "front",
+        position: [0, 1.85, 7.5],
+        target: [0, 0.75, 0]
+      }
+    });
+
+    const parsed = parseSceneJsonText(JSON.stringify(serialized));
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.document.environment.fogEnabled).toBe(false);
+      expect(parsed.document.lighting.keyLight.type).toBe("spot");
+      expect(parsed.document.camera.fov).toBe(35);
+      expect(parsed.document.camera.preset).toBe("front");
+    }
+
+    // Legacy document omitting environment/lighting/camera still parses with safe defaults
+    const legacy = { ...serialized };
+    delete (legacy as Record<string, unknown>).environment;
+    delete (legacy as Record<string, unknown>).lighting;
+    delete (legacy as Record<string, unknown>).camera;
+    const legacyParsed = validateSceneDocument(legacy);
+    expect(legacyParsed.ok).toBe(true);
+    if (legacyParsed.ok) {
+      expect(legacyParsed.document.lighting.keyLight.type).toBe("directional");
+      expect(legacyParsed.document.camera.projection).toBe("perspective");
+    }
+  });
 });

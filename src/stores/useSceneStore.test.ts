@@ -299,4 +299,53 @@ describe("useSceneStore & sceneGraph", () => {
     expect(copied?.kind).toBe("asset");
     expect(copied?.name).toBe("Modular Studio Desk Copy");
   });
+
+  it("updates material presets, lighting, environment, and camera presets and persists across reload", () => {
+    const store = useSceneStore.getState();
+
+    expect(store.applyMaterialPreset("primitive-studio-cube", "anodized-brass")).toBe(true);
+    const updatedCube = useSceneStore
+      .getState()
+      .nodes.find((n) => n.id === "primitive-studio-cube");
+    expect(updatedCube?.kind === "mesh" && updatedCube.material.label).toBe("Anodized Brass");
+    expect(updatedCube?.kind === "mesh" && updatedCube.material.metalness).toBe(0.9);
+
+    // Locked objects reject material edits
+    store.toggleLock("primitive-studio-cube");
+    expect(store.updateNodeMaterial("primitive-studio-cube", { color: "#ff0000" })).toBe(false);
+
+    store.applyEnvironmentPreset("evening-amber");
+    expect(useSceneStore.getState().environment.backgroundColor).toBe("#120e16");
+    expect(useSceneStore.getState().lighting.keyLight.type).toBe("spot");
+
+    store.updateLighting({ keyLight: { intensity: 4.2 } });
+    expect(useSceneStore.getState().lighting.keyLight.intensity).toBe(4.2);
+
+    store.applyCameraPreset("top");
+    store.updateCamera({ fov: 32, projection: "orthographic" });
+    expect(useSceneStore.getState().camera.preset).toBe("top");
+    expect(useSceneStore.getState().camera.fov).toBe(32);
+    expect(useSceneStore.getState().camera.projection).toBe("orthographic");
+
+    expect(useSceneStore.getState().saveToLocal()).toEqual({ ok: true });
+
+    // Re-initialize from another scene then back to verify full visual persistence
+    useSceneStore.getState().initializeScene({
+      sceneId: "temp-blank",
+      sceneName: "Blank",
+      starterMode: "blank"
+    });
+    useSceneStore.getState().initializeScene({
+      sceneId: "test-scene",
+      sceneName: "Test Studio",
+      starterMode: "sample-room"
+    });
+
+    const reloaded = useSceneStore.getState();
+    expect(reloaded.environment.backgroundColor).toBe("#120e16");
+    expect(reloaded.lighting.keyLight.type).toBe("spot");
+    expect(reloaded.lighting.keyLight.intensity).toBe(4.2);
+    expect(reloaded.camera.projection).toBe("orthographic");
+    expect(reloaded.camera.fov).toBe(32);
+  });
 });

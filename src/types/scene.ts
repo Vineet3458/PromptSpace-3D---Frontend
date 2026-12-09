@@ -4,11 +4,63 @@ export type PrimitiveKind = "box" | "sphere" | "cylinder" | "cone" | "torus" | "
 
 export type TransformMode = "translate" | "rotate" | "scale";
 
+export type KeyLightType = "directional" | "point" | "spot";
+
+export type CameraProjectionMode = "perspective" | "orthographic";
+
+export type CameraViewPresetId = "isometric" | "front" | "side" | "top" | "custom";
+
 export interface SceneMaterial {
   color: string;
   roughness: number;
   metalness: number;
   label: string;
+}
+
+export interface SceneEnvironmentSettings {
+  backgroundColor: string;
+  groundColor: string;
+  fogEnabled: boolean;
+  fogColor: string;
+  fogNear: number;
+  fogFar: number;
+}
+
+export interface SceneLightingSettings {
+  ambient: {
+    enabled: boolean;
+    color: string;
+    intensity: number;
+  };
+  hemisphere: {
+    enabled: boolean;
+    skyColor: string;
+    groundColor: string;
+    intensity: number;
+  };
+  keyLight: {
+    type: KeyLightType;
+    enabled: boolean;
+    color: string;
+    intensity: number;
+    position: Vec3;
+    castShadow: boolean;
+  };
+  fillLight: {
+    enabled: boolean;
+    color: string;
+    intensity: number;
+    position: Vec3;
+  };
+}
+
+export interface SceneCameraSettings {
+  projection: CameraProjectionMode;
+  fov: number;
+  orthoZoom: number;
+  preset: CameraViewPresetId;
+  position: Vec3;
+  target: Vec3;
 }
 
 interface BaseSceneNode {
@@ -42,6 +94,7 @@ export interface SceneAssetNode extends BaseSceneNode {
   source: string;
   license: string;
   attribution: string;
+  material?: SceneMaterial;
 }
 
 export type SceneNode = SceneGroupNode | SceneMeshNode | SceneAssetNode;

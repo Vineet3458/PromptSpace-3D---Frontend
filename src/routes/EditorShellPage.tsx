@@ -24,8 +24,9 @@ import { TextInput } from "../components/ui/Field";
 import { EmptyState, LoadingState } from "../components/ui/StatePanel";
 import { AssetBrowserPanel } from "../features/assets/AssetBrowserPanel";
 import { SceneOutliner } from "../features/outliner/SceneOutliner";
+import { MaterialInspector } from "../features/properties/MaterialInspector";
+import { SceneSettingsInspector } from "../features/properties/SceneSettingsInspector";
 import { TransformInspector } from "../features/properties/TransformInspector";
-import type { ViewportProjection } from "../features/viewport/SceneContent";
 import { ViewportToolbar } from "../features/viewport/ViewportToolbar";
 import { SAMPLE_PROJECTS, SAMPLE_PROMPT_SUGGESTIONS } from "../lib/sampleData";
 import { buildNodeMap, isEffectivelyLocked } from "../lib/sceneGraph";
@@ -37,6 +38,7 @@ const ViewportCanvas = lazy(() =>
 );
 
 type MobileTab = "viewport" | "outliner" | "properties" | "assistant";
+type InspectorTab = "object" | "scene";
 
 /**
  * Desktop-first dark 3D editor shell with live React Three Fiber viewport,
@@ -73,10 +75,12 @@ export function EditorShellPage() {
   const clearStorageError = useSceneStore((state) => state.clearStorageError);
   const addAssetFromCatalog = useSceneStore((state) => state.addAssetFromCatalog);
   const assetLoadStates = useSceneStore((state) => state.assetLoadStates);
+  const camera = useSceneStore((state) => state.camera);
+  const updateCamera = useSceneStore((state) => state.updateCamera);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [projection, setProjection] = useState<ViewportProjection>("perspective");
   const [mobileTab, setMobileTab] = useState<MobileTab>("viewport");
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("object");
   const [confirmReset, setConfirmReset] = useState(false);
   const [assetDrawerOpen, setAssetDrawerOpen] = useState(false);
   const [recentlyInsertedAssetId, setRecentlyInsertedAssetId] = useState<string | null>(null);
@@ -355,9 +359,9 @@ export function EditorShellPage() {
           <div className="inline-flex rounded-lg border border-surface-700 bg-surface-950 p-0.5">
             <button
               type="button"
-              onClick={() => setProjection("perspective")}
+              onClick={() => updateCamera({ projection: "perspective" })}
               className={`cursor-pointer rounded-md px-2 py-1 text-[11px] font-medium ${
-                projection === "perspective"
+                camera.projection === "perspective"
                   ? "bg-surface-800 text-accent-400"
                   : "text-ink-secondary hover:text-ink-primary"
               }`}
@@ -366,9 +370,9 @@ export function EditorShellPage() {
             </button>
             <button
               type="button"
-              onClick={() => setProjection("orthographic")}
+              onClick={() => updateCamera({ projection: "orthographic" })}
               className={`cursor-pointer rounded-md px-2 py-1 text-[11px] font-medium ${
-                projection === "orthographic"
+                camera.projection === "orthographic"
                   ? "bg-surface-800 text-accent-400"
                   : "text-ink-secondary hover:text-ink-primary"
               }`}
@@ -518,7 +522,7 @@ export function EditorShellPage() {
                   </div>
                 }
               >
-                <ViewportCanvas projection={projection} />
+                <ViewportCanvas />
               </Suspense>
             </div>
           </section>
@@ -589,19 +593,44 @@ export function EditorShellPage() {
             mobileTab === "properties" ? "flex" : "hidden"
           } flex-col border-l border-surface-700 bg-surface-900 lg:flex`}
         >
-          <div className="flex items-center justify-between border-b border-surface-700 px-3 py-2.5">
+          <div className="flex items-center justify-between border-b border-surface-700 px-3 py-2">
             <span className="flex items-center gap-1.5 text-xs font-semibold tracking-wider text-ink-secondary uppercase">
               <Sliders className="h-3.5 w-3.5" />
-              Properties
+              Inspector
             </span>
-            <Badge variant="neutral">Inspector</Badge>
+            <div className="inline-flex rounded-md border border-surface-700 bg-surface-950 p-0.5">
+              <button
+                type="button"
+                onClick={() => setInspectorTab("object")}
+                className={`cursor-pointer rounded px-2 py-0.5 text-[11px] font-medium ${
+                  inspectorTab === "object"
+                    ? "bg-surface-800 text-accent-400"
+                    : "text-ink-secondary hover:text-ink-primary"
+                }`}
+              >
+                Object
+              </button>
+              <button
+                type="button"
+                onClick={() => setInspectorTab("scene")}
+                className={`cursor-pointer rounded px-2 py-0.5 text-[11px] font-medium ${
+                  inspectorTab === "scene"
+                    ? "bg-surface-800 text-accent-400"
+                    : "text-ink-secondary hover:text-ink-primary"
+                }`}
+              >
+                Scene
+              </button>
+            </div>
           </div>
 
           <div className="flex-1 space-y-4 overflow-y-auto p-3.5">
-            {!selectedNode ? (
+            {inspectorTab === "scene" ? (
+              <SceneSettingsInspector />
+            ) : !selectedNode ? (
               <EmptyState
                 title="No object selected"
-                description="Click an object in the 3D viewport or Scene Hierarchy to inspect its properties."
+                description="Click an object in the 3D viewport or Scene Hierarchy to inspect transforms and materials, or switch to the Scene tab for lighting and camera."
               />
             ) : (
               <>
@@ -690,27 +719,12 @@ export function EditorShellPage() {
                   effectivelyLocked={selectedEffectivelyLocked}
                 />
 
-                {selectedNode.kind === "mesh" && (
-                  <div className="space-y-1.5 border-t border-surface-700 pt-3">
-                    <span className="block text-[11px] font-medium text-ink-secondary">
-                      Material
-                    </span>
-                    <div className="flex items-center gap-2.5 rounded-md border border-surface-700 bg-surface-950 px-2.5 py-2 text-xs">
-                      <span
-                        className="h-4 w-4 rounded border border-surface-700"
-                        style={{ backgroundColor: selectedNode.material.color }}
-                        aria-hidden="true"
-                      />
-                      <span className="truncate text-ink-primary">
-                        {selectedNode.material.label}
-                      </span>
-                    </div>
-                  </div>
+                {(selectedNode.kind === "mesh" || selectedNode.kind === "asset") && (
+                  <MaterialInspector
+                    node={selectedNode}
+                    effectivelyLocked={selectedEffectivelyLocked}
+                  />
                 )}
-
-                <p className="text-[11px] leading-relaxed text-ink-muted">
-                  Material and lighting editing arrive in Step 9.
-                </p>
               </>
             )}
           </div>

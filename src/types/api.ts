@@ -1,4 +1,9 @@
-import type { SceneNode } from "./scene";
+import type {
+  SceneCameraSettings,
+  SceneEnvironmentSettings,
+  SceneLightingSettings,
+  SceneNode
+} from "./scene";
 import type { ProjectCategory } from "./studio";
 
 export const APP_NAME = "PromptSpace 3D";
@@ -39,6 +44,9 @@ export interface ApiScenePayload {
   starterMode: "blank" | "sample-room";
   selectedId: string | null;
   nodes: SceneNode[];
+  environment?: SceneEnvironmentSettings;
+  lighting?: SceneLightingSettings;
+  camera?: SceneCameraSettings;
   updatedAt?: string;
 }
 

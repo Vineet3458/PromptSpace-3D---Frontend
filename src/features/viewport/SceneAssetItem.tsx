@@ -2,7 +2,12 @@ import { type RefObject, useCallback, useEffect, useRef, useState } from "react"
 import type { Group } from "three";
 import { useSceneStore } from "../../stores/useSceneStore";
 import type { SceneAssetNode, TransformMode, Vec3 } from "../../types/scene";
-import { cloneGlbInstance, disposeObject3DResources, loadGlbTemplate } from "./glbLoader";
+import {
+  cloneGlbInstance,
+  disposeObject3DResources,
+  loadGlbTemplate,
+  syncGlbMaterialOverride
+} from "./glbLoader";
 import { SceneTransformControls } from "./SceneTransformControls";
 
 interface SceneAssetItemProps {
@@ -19,7 +24,7 @@ interface SceneAssetItemProps {
 
 /**
  * Renders a curated GLB asset node in the Three.js viewport with explicit
- * loading wireframe, error fallback box, shadow support, selection box, and transform gizmos.
+ * loading wireframe, error fallback box, optional PBR material overrides, and transform gizmos.
  */
 export function SceneAssetItem({
   node,
@@ -36,7 +41,7 @@ export function SceneAssetItem({
 
   const groupRef = useRef<Group | null>(null);
   const [gizmoTarget, setGizmoTarget] = useState<Group | null>(null);
-  const [loadedModel, setLoadedModel] = useState<Group | null>(null);
+  const [loadedPair, setLoadedPair] = useState<{ instance: Group; template: Group } | null>(null);
   const [status, setStatus] = useState<"loading" | "loaded" | "error">("loading");
 
   const attachGroupRef = useCallback((instance: Group | null) => {
@@ -55,14 +60,14 @@ export function SceneAssetItem({
         if (cancelled) return;
         const instance = cloneGlbInstance(template);
         instanceToDispose = instance;
-        setLoadedModel(instance);
+        setLoadedPair({ instance, template });
         setStatus("loaded");
         setAssetLoadState(node.id, { status: "loaded" });
       })
       .catch((error: unknown) => {
         if (cancelled) return;
         const message = error instanceof Error ? error.message : `Could not load ${node.modelUrl}`;
-        setLoadedModel(null);
+        setLoadedPair(null);
         setStatus("error");
         setAssetLoadState(node.id, { status: "error", error: message });
       });
@@ -74,6 +79,11 @@ export function SceneAssetItem({
       }
     };
   }, [node.id, node.modelUrl, setAssetLoadState]);
+
+  useEffect(() => {
+    if (!loadedPair) return;
+    syncGlbMaterialOverride(loadedPair.instance, loadedPair.template, node.material);
+  }, [loadedPair, node.material]);
 
   return (
     <>
@@ -97,8 +107,8 @@ export function SceneAssetItem({
           document.body.style.cursor = "auto";
         }}
       >
-        {status === "loaded" && loadedModel ? (
-          <primitive object={loadedModel} />
+        {status === "loaded" && loadedPair ? (
+          <primitive object={loadedPair.instance} />
         ) : status === "error" ? (
           <mesh position={[0, 0.45, 0]} castShadow receiveShadow>
             <boxGeometry args={[0.9, 0.9, 0.9]} />

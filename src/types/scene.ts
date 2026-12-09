@@ -1,6 +1,8 @@
 export type Vec3 = [number, number, number];
 
-export type PrimitiveKind = "box" | "sphere" | "cylinder" | "cone" | "torus";
+export type PrimitiveKind = "box" | "sphere" | "cylinder" | "cone" | "torus" | "plane";
+
+export type TransformMode = "translate" | "rotate" | "scale";
 
 export interface SceneMaterial {
   color: string;

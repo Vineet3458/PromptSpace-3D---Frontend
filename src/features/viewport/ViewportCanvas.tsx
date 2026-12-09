@@ -15,7 +15,7 @@ interface ViewportCanvasProps {
 
 /**
  * Interactive Three.js / React Three Fiber viewport container.
- * Synchronizes object selection with `useSceneStore` and handles WebGL safety & HUD controls.
+ * Synchronizes object selection & gizmo transforms with `useSceneStore` and handles WebGL safety.
  */
 export function ViewportCanvas({ projection }: ViewportCanvasProps) {
   const [webglSupport, setWebglSupport] = useState(() => detectWebGLSupport());
@@ -27,10 +27,24 @@ export function ViewportCanvas({ projection }: ViewportCanvasProps) {
 
   const nodes = useSceneStore((state) => state.nodes);
   const selectedId = useSceneStore((state) => state.selectedId);
+  const transformMode = useSceneStore((state) => state.transformMode);
+  const snapEnabled = useSceneStore((state) => state.snapEnabled);
   const selectNode = useSceneStore((state) => state.selectNode);
   const selectedNode = nodes.find((node) => node.id === selectedId) ?? null;
 
   const canvasElementRef = useRef<HTMLCanvasElement | null>(null);
+  const isDraggingGizmoRef = useRef(false);
+
+  const handleGizmoDragStateChange = useCallback((dragging: boolean) => {
+    if (dragging) {
+      isDraggingGizmoRef.current = true;
+      return;
+    }
+    // Defer reset so the pointerup/click completing a gizmo drag does not trigger deselection
+    window.setTimeout(() => {
+      isDraggingGizmoRef.current = false;
+    }, 0);
+  }, []);
 
   const handleContextLost = useCallback((event: Event) => {
     event.preventDefault();
@@ -86,7 +100,11 @@ export function ViewportCanvas({ projection }: ViewportCanvasProps) {
           dpr={[1, 2]}
           gl={{ antialias: true, powerPreference: "high-performance" }}
           className="h-full w-full outline-none"
-          onPointerMissed={() => selectNode(null)}
+          onPointerMissed={() => {
+            if (!isDraggingGizmoRef.current) {
+              selectNode(null);
+            }
+          }}
           onCreated={({ gl }) => {
             const previous = canvasElementRef.current;
             if (previous && previous !== gl.domElement) {
@@ -103,14 +121,20 @@ export function ViewportCanvas({ projection }: ViewportCanvasProps) {
             showGrid={showGrid}
             showAxes={showAxes}
             resetSignal={resetSignal}
+            isDraggingGizmoRef={isDraggingGizmoRef}
+            onGizmoDragStateChange={handleGizmoDragStateChange}
           />
         </Canvas>
       </ViewportErrorBoundary>
 
       {/* Top-left Status Badges */}
       <div className="pointer-events-none absolute top-3 left-3 flex flex-wrap items-center gap-2">
-        <Badge variant="accent">R3F Viewport (Step 3)</Badge>
+        <Badge variant="accent">R3F Viewport (Step 4)</Badge>
         <Badge variant="neutral">Camera: {projection}</Badge>
+        <Badge variant="neutral">
+          Gizmo: {transformMode}
+          {snapEnabled ? " · Snap" : ""}
+        </Badge>
         {nodes.length === 0 && <Badge variant="neutral">Empty Stage</Badge>}
         {selectedNode && (
           <Badge variant={selectedNode.locked ? "warning" : "success"}>
@@ -155,7 +179,7 @@ export function ViewportCanvas({ projection }: ViewportCanvasProps) {
 
       {/* Bottom-left Navigation Hint */}
       <div className="pointer-events-none absolute bottom-3 left-3 hidden rounded-md border border-surface-700/80 bg-surface-900/80 px-2.5 py-1 text-[11px] text-ink-secondary backdrop-blur sm:block">
-        Click object: Select · Left-drag: Orbit · Right-drag: Pan · Scroll: Zoom
+        W/E/R: Move/Rotate/Scale · Click: Select · Drag Gizmo: Transform · Left-drag: Orbit
       </div>
 
       {/* WebGL Context Lost Overlay */}

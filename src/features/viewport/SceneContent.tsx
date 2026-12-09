@@ -1,4 +1,4 @@
-import { type ComponentRef, useEffect, useRef } from "react";
+import { type ComponentRef, type RefObject, useEffect, useRef } from "react";
 import type * as THREE from "three";
 import { Grid, OrbitControls, OrthographicCamera, PerspectiveCamera } from "@react-three/drei";
 import {
@@ -17,10 +17,19 @@ interface SceneContentProps {
   showGrid: boolean;
   showAxes: boolean;
   resetSignal: number;
+  isDraggingGizmoRef: RefObject<boolean>;
+  onGizmoDragStateChange: (dragging: boolean) => void;
 }
 
 /** Core Three.js scene graph: cameras, orbit controls, lighting, ground plane, grid, axes, and scene meshes. */
-export function SceneContent({ projection, showGrid, showAxes, resetSignal }: SceneContentProps) {
+export function SceneContent({
+  projection,
+  showGrid,
+  showAxes,
+  resetSignal,
+  isDraggingGizmoRef,
+  onGizmoDragStateChange
+}: SceneContentProps) {
   const controlsRef = useRef<ComponentRef<typeof OrbitControls>>(null);
   const perspCamRef = useRef<THREE.PerspectiveCamera>(null);
   const orthoCamRef = useRef<THREE.OrthographicCamera>(null);
@@ -104,7 +113,7 @@ export function SceneContent({ projection, showGrid, showAxes, resetSignal }: Sc
         receiveShadow
         name="ground-plane"
         onClick={(event) => {
-          if (event.delta <= 4) {
+          if (event.delta <= 4 && !isDraggingGizmoRef.current) {
             event.stopPropagation();
             selectNode(null);
           }
@@ -132,7 +141,10 @@ export function SceneContent({ projection, showGrid, showAxes, resetSignal }: Sc
 
       {showAxes && <axesHelper args={[3]} position={[0, 0.005, 0]} />}
 
-      <ScenePrimitives />
+      <ScenePrimitives
+        isDraggingGizmoRef={isDraggingGizmoRef}
+        onGizmoDragStateChange={onGizmoDragStateChange}
+      />
     </>
   );
 }

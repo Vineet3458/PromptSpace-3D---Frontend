@@ -16,8 +16,11 @@ import { Button } from "../components/ui/Button";
 import { TextInput } from "../components/ui/Field";
 import { EmptyState, LoadingState } from "../components/ui/StatePanel";
 import { SceneOutliner } from "../features/outliner/SceneOutliner";
+import { TransformInspector } from "../features/properties/TransformInspector";
 import type { ViewportProjection } from "../features/viewport/SceneContent";
+import { ViewportToolbar } from "../features/viewport/ViewportToolbar";
 import { SAMPLE_PROJECTS, SAMPLE_PROMPT_SUGGESTIONS } from "../lib/sampleData";
+import { buildNodeMap, isEffectivelyLocked } from "../lib/sceneGraph";
 import { useSceneStore } from "../stores/useSceneStore";
 
 const ViewportCanvas = lazy(() =>
@@ -26,17 +29,9 @@ const ViewportCanvas = lazy(() =>
 
 type MobileTab = "viewport" | "outliner" | "properties" | "assistant";
 
-function formatNumber(value: number): string {
-  return Number.isInteger(value) ? String(value) : value.toFixed(2);
-}
-
-function radToDeg(rad: number): number {
-  return Math.round((rad * 180) / Math.PI);
-}
-
 /**
- * Desktop-first dark 3D editor shell with live React Three Fiber viewport
- * and Zustand-backed Scene Hierarchy & selection synchronization (Step 3).
+ * Desktop-first dark 3D editor shell with live React Three Fiber viewport,
+ * transform gizmos, numeric inspector, duplicate, and primitive insertion (Step 4).
  */
 export function EditorShellPage() {
   const { projectId } = useParams();
@@ -67,6 +62,9 @@ export function EditorShellPage() {
   }, [initializeScene, projectId, projectTitle, starterMode]);
 
   const selectedNode = nodes.find((node) => node.id === selectedId) ?? null;
+  const selectedEffectivelyLocked = selectedNode
+    ? isEffectivelyLocked(selectedNode.id, buildNodeMap(nodes))
+    : false;
 
   function handlePromptPreview() {
     const trimmed = promptInput.trim();
@@ -201,6 +199,8 @@ export function EditorShellPage() {
 
         {/* Center 3D Viewport + Bottom AI Assistant */}
         <div className="flex min-w-0 flex-col">
+          <ViewportToolbar />
+
           <section
             aria-label="3D Viewport"
             className={`${
@@ -329,30 +329,10 @@ export function EditorShellPage() {
                   )}
                 </div>
 
-                {(
-                  [
-                    ["Position (m)", selectedNode.position.map(formatNumber)],
-                    ["Rotation (°)", selectedNode.rotation.map((r) => String(radToDeg(r)))],
-                    ["Scale", selectedNode.scale.map(formatNumber)]
-                  ] as Array<[string, string[]]>
-                ).map(([label, vec]) => (
-                  <div key={label} className="space-y-1.5">
-                    <span className="block text-[11px] font-medium text-ink-secondary">
-                      {label}
-                    </span>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {["X", "Y", "Z"].map((axis, idx) => (
-                        <div
-                          key={axis}
-                          className="flex items-center justify-between rounded-md border border-surface-700 bg-surface-950 px-2 py-1.5 font-mono text-xs"
-                        >
-                          <span className="text-ink-muted">{axis}</span>
-                          <span>{vec[idx]}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ))}
+                <TransformInspector
+                  node={selectedNode}
+                  effectivelyLocked={selectedEffectivelyLocked}
+                />
 
                 {selectedNode.kind === "mesh" && (
                   <div className="space-y-1.5 border-t border-surface-700 pt-3">
@@ -373,7 +353,7 @@ export function EditorShellPage() {
                 )}
 
                 <p className="text-[11px] leading-relaxed text-ink-muted">
-                  Numeric transform editing and gizmos arrive in Step 4.
+                  Material and lighting editing arrive in Step 9.
                 </p>
               </>
             )}

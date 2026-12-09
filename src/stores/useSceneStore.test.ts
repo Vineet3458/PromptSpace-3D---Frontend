@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { getOrderedOutlinerEntries } from "../lib/sceneGraph";
+import { parseFiniteNumber, sanitizeTransformPatch, TRANSFORM_BOUNDS } from "../lib/transform";
 import { useSceneStore } from "./useSceneStore";
 
 describe("useSceneStore & sceneGraph", () => {
@@ -68,7 +69,6 @@ describe("useSceneStore & sceneGraph", () => {
     expect(child?.effectivelyVisible).toBe(false);
     expect(child?.effectivelyLocked).toBe(true);
 
-    // Deleting or renaming a child of a locked group is blocked
     expect(useSceneStore.getState().deleteNode("primitive-glass-sphere")).toBe(false);
     expect(useSceneStore.getState().renameNode("primitive-glass-sphere", "Nope")).toBe(false);
   });
@@ -80,10 +80,94 @@ describe("useSceneStore & sceneGraph", () => {
     expect(useSceneStore.getState().selectedId).toBeNull();
     expect(useSceneStore.getState().nodes).toHaveLength(5);
 
-    // Select another child then delete parent group
     useSceneStore.getState().selectNode("primitive-studio-cube");
     expect(useSceneStore.getState().deleteNode("group-starter-primitives")).toBe(true);
     expect(useSceneStore.getState().nodes).toHaveLength(0);
     expect(useSceneStore.getState().selectedId).toBeNull();
+  });
+
+  it("updates node transforms safely, validates bounds, and blocks locked nodes", () => {
+    const store = useSceneStore.getState();
+    expect(
+      store.updateNodeTransform("primitive-studio-cube", {
+        position: [2.5, 1.25, -1],
+        scale: [0, 200, Number.NaN]
+      })
+    ).toBe(true);
+
+    const updated = useSceneStore.getState().nodes.find((n) => n.id === "primitive-studio-cube");
+    expect(updated?.position).toEqual([2.5, 1.25, -1]);
+    // 0 clamped to scaleMin, 200 clamped to scaleMax, NaN falls back to 1
+    expect(updated?.scale).toEqual([TRANSFORM_BOUNDS.scaleMin, TRANSFORM_BOUNDS.scaleMax, 1]);
+
+    store.toggleLock("primitive-studio-cube");
+    expect(
+      store.updateNodeTransform("primitive-studio-cube", {
+        position: [10, 10, 10]
+      })
+    ).toBe(false);
+  });
+
+  it("inserts new primitives grounded on y=0 and selects them", () => {
+    const store = useSceneStore.getState();
+    const id = store.addPrimitive("plane");
+    const state = useSceneStore.getState();
+
+    expect(state.selectedId).toBe(id);
+    const created = state.nodes.find((n) => n.id === id);
+    expect(created?.kind).toBe("mesh");
+    if (created?.kind === "mesh") {
+      expect(created.primitive).toBe("plane");
+      expect(created.position[1]).toBe(0.02);
+    }
+  });
+
+  it("duplicates unlocked meshes and groups with offset and blocks locked duplicates", () => {
+    const store = useSceneStore.getState();
+    const copyId = store.duplicateNode("primitive-studio-cube");
+    expect(copyId).toBeTruthy();
+    const state = useSceneStore.getState();
+    expect(state.selectedId).toBe(copyId);
+    const copy = state.nodes.find((n) => n.id === copyId);
+    expect(copy?.name).toBe("Studio Cube Copy");
+    expect(copy?.position[0]).toBeCloseTo(-1.0, 2);
+
+    // Locked object cannot be duplicated
+    store.toggleLock("primitive-studio-cube");
+    expect(store.duplicateNode("primitive-studio-cube")).toBeNull();
+  });
+
+  it("switches transform mode and snap without corrupting selected object transforms", () => {
+    const store = useSceneStore.getState();
+    const cubeBefore = store.nodes.find((n) => n.id === "primitive-studio-cube");
+    const sphereBefore = store.nodes.find((n) => n.id === "primitive-glass-sphere");
+
+    store.setTransformMode("rotate");
+    store.toggleSnap();
+    store.selectNode("primitive-glass-sphere");
+    store.setTransformMode("scale");
+    store.selectNode("primitive-studio-cube");
+
+    const cubeAfter = useSceneStore.getState().nodes.find((n) => n.id === "primitive-studio-cube");
+    const sphereAfter = useSceneStore
+      .getState()
+      .nodes.find((n) => n.id === "primitive-glass-sphere");
+
+    expect(cubeAfter?.position).toEqual(cubeBefore?.position);
+    expect(sphereAfter?.position).toEqual(sphereBefore?.position);
+    expect(useSceneStore.getState().transformMode).toBe("scale");
+    expect(useSceneStore.getState().snapEnabled).toBe(true);
+  });
+
+  it("parses and sanitizes numeric transform inputs cleanly", () => {
+    expect(parseFiniteNumber(" -2.5 ")).toBe(-2.5);
+    expect(parseFiniteNumber("-")).toBeNull();
+    expect(parseFiniteNumber("Infinity")).toBeNull();
+
+    const sanitized = sanitizeTransformPatch(
+      { position: [0, 1, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      { position: [999, Number.NaN, -999] }
+    );
+    expect(sanitized.position).toEqual([500, 1, -500]);
   });
 });

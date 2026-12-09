@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { Suspense, lazy, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import {
   ArrowLeft,
@@ -23,12 +23,16 @@ import {
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { TextInput } from "../components/ui/Field";
-import { EmptyState } from "../components/ui/StatePanel";
+import { EmptyState, LoadingState } from "../components/ui/StatePanel";
 import { SAMPLE_PROJECTS, SAMPLE_PROMPT_SUGGESTIONS, SAMPLE_SCENE_NODES } from "../lib/sampleData";
+import type { ViewportProjection } from "../features/viewport/SceneContent";
 import type { SampleSceneNode } from "../types/studio";
 
+const ViewportCanvas = lazy(() =>
+  import("../features/viewport/ViewportCanvas").then((mod) => ({ default: mod.ViewportCanvas }))
+);
+
 type MobileTab = "viewport" | "outliner" | "properties" | "assistant";
-type CameraProjection = "perspective" | "orthographic";
 
 function NodeIcon({ kind }: { kind: SampleSceneNode["kind"] }) {
   if (kind === "group") return <Folder className="h-3.5 w-3.5 text-amber-400" />;
@@ -38,8 +42,8 @@ function NodeIcon({ kind }: { kind: SampleSceneNode["kind"] }) {
 }
 
 /**
- * Desktop-first dark 3D editor shell (Step 1 placeholder).
- * Intentionally renders a static viewport placeholder; Three.js / R3F arrives in Step 2.
+ * Desktop-first dark 3D editor shell with live React Three Fiber 3D viewport (Step 2).
+ * Outliner selection synchronization and object mutations arrive in Steps 3–4.
  */
 export function EditorShellPage() {
   const { projectId } = useParams();
@@ -50,7 +54,7 @@ export function EditorShellPage() {
   const starterMode = searchParams.get("starter") ?? "sample-room";
   const initialPrompt = searchParams.get("prompt") ?? "";
 
-  const [projection, setProjection] = useState<CameraProjection>("perspective");
+  const [projection, setProjection] = useState<ViewportProjection>("perspective");
   const [mobileTab, setMobileTab] = useState<MobileTab>("viewport");
   const [outlinerQuery, setOutlinerQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(
@@ -282,38 +286,28 @@ export function EditorShellPage() {
         {/* Center Viewport Placeholder + Bottom AI Assistant */}
         <div className="flex min-w-0 flex-col">
           <section
-            aria-label="3D Viewport Placeholder"
+            aria-label="3D Viewport"
             className={`${
               mobileTab === "viewport" ? "flex" : "hidden"
-            } studio-grid-bg relative min-h-[360px] flex-1 flex-col items-center justify-center p-6 lg:flex`}
+            } relative min-h-[420px] flex-1 overflow-hidden lg:flex`}
           >
-            <div className="absolute top-3 left-3 flex flex-wrap items-center gap-2">
-              <Badge variant="accent">Viewport Shell (Step 1)</Badge>
-              <Badge variant="neutral">Camera: {projection}</Badge>
-              {selectedNode && <Badge variant="success">Selected: {selectedNode.name}</Badge>}
-            </div>
-
-            <div className="max-w-md rounded-xl border border-surface-700 bg-surface-900/90 p-6 text-center shadow-lg backdrop-blur">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-accent-500/30 bg-accent-500/15 text-accent-400">
-                <Box className="h-6 w-6" />
-              </div>
-              <h2 className="mt-3 text-base font-semibold">3D Viewport Placeholder</h2>
-              <p className="mt-1.5 text-xs leading-relaxed text-ink-secondary">
-                The interactive Three.js / React Three Fiber canvas, orbit controls, grid, axes, and
-                primitives will be mounted here in <strong>Step 2</strong>.
-              </p>
-              <div className="mt-4 flex flex-wrap justify-center gap-2">
-                <Link to="/assets">
-                  <Button size="sm" variant="secondary">
-                    Browse Sample Assets
-                  </Button>
-                </Link>
-                {selectedId && (
-                  <Button size="sm" variant="ghost" onClick={() => setSelectedId(null)}>
-                    Clear Selection
-                  </Button>
-                )}
-              </div>
+            <div className="absolute inset-0">
+              <Suspense
+                fallback={
+                  <div className="flex h-full w-full items-center justify-center p-6">
+                    <LoadingState
+                      title="Initializing 3D Viewport..."
+                      description="Loading Three.js renderer, scene grid, and starter geometry."
+                    />
+                  </div>
+                }
+              >
+                <ViewportCanvas
+                  projection={projection}
+                  showStarterPrimitives={starterMode !== "blank"}
+                  selectedLabel={selectedNode?.name ?? null}
+                />
+              </Suspense>
             </div>
           </section>
 

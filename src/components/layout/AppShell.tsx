@@ -55,7 +55,12 @@ export function AppShell() {
           </nav>
 
           <div className="flex items-center gap-2">
-            {health.status === "ok" && <Badge variant="success">API Online</Badge>}
+            {health.status === "ok" && health.data.database === "connected" && (
+              <Badge variant="success">API + DB Online</Badge>
+            )}
+            {health.status === "ok" && health.data.database !== "connected" && (
+              <Badge variant="warning">API Online · DB Offline</Badge>
+            )}
             {health.status === "loading" && <Badge variant="warning">API Checking</Badge>}
             {health.status === "error" && <Badge variant="neutral">Local Mode</Badge>}
 

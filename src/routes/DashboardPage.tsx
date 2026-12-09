@@ -1,14 +1,16 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
-import { ArrowRight, Box, Plus, Search, Sparkles, Trash2 } from "lucide-react";
+import { ArrowRight, Box, Database, Plus, Search, Sparkles, Trash2 } from "lucide-react";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { Card, CardContent } from "../components/ui/Card";
 import { TextInput } from "../components/ui/Field";
 import { EmptyState, ErrorState, LoadingState } from "../components/ui/StatePanel";
 import { deleteLocalScene, listLocalScenes } from "../lib/localPersistence";
+import { ApiClientError, deleteProject, listProjects } from "../lib/projectsApi";
 import { SAMPLE_PROJECTS } from "../lib/sampleData";
 import type { SceneDocument } from "../lib/sceneSchema";
+import type { ProjectSummaryDto } from "../types/api";
 import type { ProjectCategory } from "../types/studio";
 
 type ViewPreviewMode = "normal" | "loading" | "empty" | "error";
@@ -21,24 +23,52 @@ const CATEGORIES: Array<"All" | ProjectCategory> = [
   "Environment"
 ];
 
-/** Studio dashboard showing sample templates, filters, and previewable UI states. */
+/** Studio dashboard showing MongoDB projects (when connected), local saves, and sample templates. */
 export function DashboardPage() {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<"All" | ProjectCategory>("All");
   const [previewMode, setPreviewMode] = useState<ViewPreviewMode>("normal");
   const [savedScenes, setSavedScenes] = useState<SceneDocument[]>(() => listLocalScenes());
+  const [remoteProjects, setRemoteProjects] = useState<ProjectSummaryDto[]>([]);
+  const [remoteStatus, setRemoteStatus] = useState<"loading" | "online" | "offline" | "error">(
+    "loading"
+  );
+  const [remoteError, setRemoteError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadRemote() {
+      try {
+        const list = await listProjects();
+        if (!active) return;
+        setRemoteProjects(list);
+        setRemoteStatus("online");
+        setRemoteError(null);
+      } catch (error) {
+        if (!active) return;
+        if (error instanceof ApiClientError && error.isOfflineOrDbUnavailable) {
+          setRemoteStatus("offline");
+          setRemoteError(null);
+          return;
+        }
+        setRemoteStatus("error");
+        setRemoteError(error instanceof Error ? error.message : "Failed to fetch projects.");
+      }
+    }
+
+    void loadRemote();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const savedById = useMemo(
     () => new Map(savedScenes.map((doc) => [doc.sceneId, doc])),
     [savedScenes]
   );
 
-  function handleDeleteLocal(sceneId: string) {
-    deleteLocalScene(sceneId);
-    setSavedScenes(listLocalScenes());
-  }
-
-  const filteredProjects = useMemo(() => {
+  const filteredSamples = useMemo(() => {
     const normalized = query.trim().toLowerCase();
     return SAMPLE_PROJECTS.filter((project) => {
       const matchesCategory = category === "All" || project.category === category;
@@ -50,24 +80,53 @@ export function DashboardPage() {
     });
   }, [query, category]);
 
+  const filteredRemote = useMemo(() => {
+    const normalized = query.trim().toLowerCase();
+    return remoteProjects.filter((project) => {
+      const matchesCategory = category === "All" || project.category === category;
+      const matchesQuery =
+        !normalized ||
+        project.name.toLowerCase().includes(normalized) ||
+        project.description.toLowerCase().includes(normalized);
+      return matchesCategory && matchesQuery;
+    });
+  }, [remoteProjects, query, category]);
+
+  function handleDeleteLocal(sceneId: string) {
+    deleteLocalScene(sceneId);
+    setSavedScenes(listLocalScenes());
+  }
+
+  async function handleDeleteRemote(projectId: string) {
+    try {
+      await deleteProject(projectId);
+      setRemoteProjects((prev) => prev.filter((item) => item.projectId !== projectId));
+    } catch (error) {
+      setRemoteError(error instanceof Error ? error.message : "Failed to delete project.");
+    }
+  }
+
   return (
     <main className="mx-auto w-full max-w-[1600px] flex-1 space-y-6 px-4 py-6 sm:px-6">
       <section className="flex flex-col justify-between gap-4 rounded-xl border border-surface-700 bg-surface-900 p-6 lg:flex-row lg:items-center">
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="accent">Step 1 · UI Shell</Badge>
-            <Badge variant="neutral">Sample Placeholder Data</Badge>
+            <Badge variant="accent">Step 6 · Backend + MongoDB</Badge>
+            {remoteStatus === "online" && <Badge variant="success">Database Connected</Badge>}
+            {remoteStatus === "offline" && (
+              <Badge variant="neutral">Local Fallback (DB Offline)</Badge>
+            )}
           </div>
           <h1 className="text-2xl font-semibold tracking-tight">PromptSpace 3D Studio</h1>
           <p className="max-w-2xl text-sm text-ink-secondary">
             Describe 3D scenes in natural language and refine them in an interactive studio.
-            Persistence and live 3D rendering arrive in upcoming steps.
+            Projects persist to MongoDB via the REST API, with automatic local browser fallback.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
           <Link to="/editor">
             <Button variant="secondary" icon={<Box className="h-4 w-4" />}>
-              Open Editor Shell
+              Open Editor
             </Button>
           </Link>
           <Link to="/projects/new">
@@ -83,8 +142,8 @@ export function DashboardPage() {
           <div className="relative min-w-[220px] flex-1 sm:max-w-xs">
             <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-ink-muted" />
             <TextInput
-              aria-label="Search sample projects"
-              placeholder="Search sample projects..."
+              aria-label="Search projects"
+              placeholder="Search projects..."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               className="pl-9"
@@ -119,38 +178,52 @@ export function DashboardPage() {
         </div>
       </section>
 
-      {previewMode === "loading" && (
+      {(previewMode === "loading" || (previewMode === "normal" && remoteStatus === "loading")) && (
         <LoadingState
           title="Loading projects..."
-          description="Preview of the loading state before backend project persistence is added in Step 6."
+          description="Checking backend project persistence and local saved scenes."
         />
       )}
 
-      {previewMode === "error" && (
+      {(previewMode === "error" || (previewMode === "normal" && remoteError)) && (
         <ErrorState
-          title="Unable to load projects (Preview)"
-          description="This demonstrates how API or network errors are presented with a clear recovery action."
+          title="Unable to load backend projects"
+          description={
+            remoteError ??
+            "This demonstrates how API or network errors are presented with a clear recovery action."
+          }
           action={
-            <Button variant="primary" size="sm" onClick={() => setPreviewMode("normal")}>
-              Return to Normal View
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                setPreviewMode("normal");
+                setRemoteError(null);
+              }}
+            >
+              Dismiss
             </Button>
           }
         />
       )}
 
-      {(previewMode === "empty" || (previewMode === "normal" && filteredProjects.length === 0)) && (
+      {(previewMode === "empty" ||
+        (previewMode === "normal" &&
+          remoteStatus !== "loading" &&
+          filteredRemote.length === 0 &&
+          filteredSamples.length === 0)) && (
         <EmptyState
           title="No matching projects"
           description={
             previewMode === "empty"
               ? "Empty state preview: new users with no saved scenes will be guided to create or prompt a scene."
-              : "No sample projects matched your current search or category filter."
+              : "No projects matched your current search or category filter."
           }
           action={
             <div className="flex gap-2">
               {previewMode === "empty" ? (
                 <Button variant="secondary" size="sm" onClick={() => setPreviewMode("normal")}>
-                  Show Sample Projects
+                  Show Projects
                 </Button>
               ) : (
                 <Button
@@ -174,13 +247,75 @@ export function DashboardPage() {
         />
       )}
 
+      {previewMode === "normal" && filteredRemote.length > 0 && (
+        <section aria-label="Database projects" className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="flex items-center gap-2 text-sm font-semibold tracking-wider text-ink-secondary uppercase">
+              <Database className="h-4 w-4 text-accent-400" />
+              Database Projects
+            </h2>
+            <Badge variant="success">{filteredRemote.length} synced</Badge>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {filteredRemote.map((project) => (
+              <Card key={project.projectId} className="flex flex-col justify-between">
+                <CardContent className="flex flex-1 flex-col justify-between space-y-3">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <Badge variant="neutral">{project.category}</Badge>
+                      <Badge variant="success">MongoDB · v{project.schemaVersion}</Badge>
+                    </div>
+                    <h3 className="text-base font-semibold text-ink-primary">{project.name}</h3>
+                    {project.description && (
+                      <p className="text-xs leading-relaxed text-ink-secondary">
+                        {project.description}
+                      </p>
+                    )}
+                    <p className="text-xs text-ink-muted">
+                      {project.objectCount} objects · {new Date(project.updatedAt).toLocaleString()}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 border-t border-surface-700 pt-3">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`Delete project ${project.name}`}
+                      onClick={() => void handleDeleteRemote(project.projectId)}
+                      icon={<Trash2 className="h-3.5 w-3.5 text-status-danger" />}
+                    >
+                      Delete
+                    </Button>
+                    <Link
+                      to={
+                        project.projectId === "default-studio"
+                          ? "/editor"
+                          : `/editor/${encodeURIComponent(project.projectId)}`
+                      }
+                    >
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        icon={<ArrowRight className="h-3.5 w-3.5" />}
+                      >
+                        Open Project
+                      </Button>
+                    </Link>
+                  </div>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        </section>
+      )}
+
       {previewMode === "normal" && savedScenes.length > 0 && (
         <section aria-label="Saved local scenes" className="space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold tracking-wider text-ink-secondary uppercase">
               Saved Local Scenes
             </h2>
-            <Badge variant="success">{savedScenes.length} in browser storage</Badge>
+            <Badge variant="neutral">{savedScenes.length} in browser storage</Badge>
           </div>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {savedScenes.map((doc) => (
@@ -232,9 +367,9 @@ export function DashboardPage() {
         </section>
       )}
 
-      {previewMode === "normal" && filteredProjects.length > 0 && (
+      {previewMode === "normal" && filteredSamples.length > 0 && (
         <section aria-label="Sample projects" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {filteredProjects.map((project) => {
+          {filteredSamples.map((project) => {
             const localOverride = savedById.get(project.id);
             return (
               <Card
@@ -246,7 +381,7 @@ export function DashboardPage() {
                     <div className="studio-grid-bg flex h-32 items-center justify-center rounded-lg border border-surface-700">
                       <div className="flex flex-col items-center gap-1.5 text-ink-muted">
                         <Box className="h-7 w-7 text-accent-400/70" />
-                        <span className="text-[11px]">Thumbnail Preview (Step 1 Shell)</span>
+                        <span className="text-[11px]">Starter Scene Template</span>
                       </div>
                     </div>
                     <div className="flex items-center justify-between gap-2">

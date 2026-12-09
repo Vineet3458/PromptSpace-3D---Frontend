@@ -6,8 +6,14 @@ import {
   saveLocalScene,
   saveRecoverySnapshot
 } from "../lib/localPersistence";
+import { ApiClientError, getProject, upsertProject } from "../lib/projectsApi";
 import { buildNodeMap, collectDescendantIds, isEffectivelyLocked } from "../lib/sceneGraph";
-import { parseSceneJsonText, serializeSceneDocument, type SceneDocument } from "../lib/sceneSchema";
+import {
+  parseSceneJsonText,
+  serializeSceneDocument,
+  validateSceneDocument,
+  type SceneDocument
+} from "../lib/sceneSchema";
 import { createStarterSceneNodes } from "../lib/starterScene";
 import { PRIMITIVE_PRESETS, sanitizeTransformPatch } from "../lib/transform";
 import type { PrimitiveKind, SceneNode, TransformMode, Vec3 } from "../types/scene";
@@ -35,11 +41,14 @@ interface SceneStoreState {
   transformMode: TransformMode;
   snapEnabled: boolean;
   isDirty: boolean;
+  isSyncing: boolean;
+  syncTarget: "local" | "backend";
   lastSavedAt: string | null;
   storageError: string | null;
   recoveryCandidate: SceneDocument | null;
 
   initializeScene: (input: InitializeSceneInput) => void;
+  loadRemoteScene: (projectId: string) => Promise<void>;
   selectNode: (id: string | null) => void;
   setTransformMode: (mode: TransformMode) => void;
   toggleSnap: () => void;
@@ -52,6 +61,9 @@ interface SceneStoreState {
   deleteNode: (id: string) => boolean;
 
   saveToLocal: () => { ok: true } | { ok: false; error: string };
+  saveScene: () => Promise<
+    { ok: true; target: "backend" | "local" } | { ok: false; error: string }
+  >;
   persistRecoveryDraft: () => void;
   restoreRecovery: () => boolean;
   dismissRecovery: () => void;
@@ -98,6 +110,8 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
   transformMode: "translate",
   snapEnabled: false,
   isDirty: false,
+  isSyncing: false,
+  syncTarget: "local",
   lastSavedAt: null,
   storageError: null,
   recoveryCandidate: null,
@@ -116,6 +130,7 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
         selectedId: loaded.document.selectedId,
         transformMode: "translate",
         isDirty: false,
+        syncTarget: "local",
         lastSavedAt: loaded.document.updatedAt,
         storageError: null,
         recoveryCandidate: hasNewerDraft ? draft : null
@@ -132,6 +147,7 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       selectedId: starterMode === "blank" ? null : (nextNodes[1]?.id ?? null),
       transformMode: "translate",
       isDirty: false,
+      syncTarget: "local",
       lastSavedAt: null,
       storageError:
         loaded.status === "corrupted"
@@ -139,6 +155,57 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
           : null,
       recoveryCandidate: draft
     });
+  },
+
+  loadRemoteScene: async (projectId) => {
+    try {
+      const remote = await getProject(projectId);
+      const current = get();
+      // Never clobber edits if user already navigated elsewhere or modified the scene
+      if (current.sceneId !== projectId || current.isDirty) {
+        return;
+      }
+
+      const validated = validateSceneDocument({
+        schemaVersion: remote.scene.schemaVersion,
+        sceneId: remote.projectId,
+        sceneName: remote.name,
+        starterMode: remote.scene.starterMode,
+        updatedAt: remote.updatedAt,
+        selectedId: remote.scene.selectedId,
+        nodes: remote.scene.nodes
+      });
+
+      if (!validated.ok) {
+        set({ storageError: `Backend scene failed validation: ${validated.error}` });
+        return;
+      }
+
+      const draft = loadRecoverySnapshot(projectId);
+      const hasNewerDraft = draft !== null && draft.updatedAt > validated.document.updatedAt;
+
+      set({
+        sceneName: validated.document.sceneName,
+        starterMode: validated.document.starterMode,
+        nodes: validated.document.nodes,
+        selectedId: validated.document.selectedId,
+        isDirty: false,
+        syncTarget: "backend",
+        lastSavedAt: validated.document.updatedAt,
+        storageError: null,
+        recoveryCandidate: hasNewerDraft ? draft : null
+      });
+    } catch (error) {
+      if (
+        error instanceof ApiClientError &&
+        (error.status === 404 || error.isOfflineOrDbUnavailable)
+      ) {
+        return;
+      }
+      if (error instanceof ApiClientError) {
+        set({ storageError: error.message });
+      }
+    }
   },
 
   selectNode: (id) => {
@@ -384,11 +451,68 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     clearRecoverySnapshot(sceneId);
     set({
       isDirty: false,
+      syncTarget: "local",
       lastSavedAt: doc.updatedAt,
       storageError: null,
       recoveryCandidate: null
     });
     return { ok: true };
+  },
+
+  saveScene: async () => {
+    const { sceneId, sceneName, starterMode, selectedId, nodes } = get();
+    const doc = serializeSceneDocument({
+      sceneId,
+      sceneName,
+      starterMode,
+      selectedId,
+      nodes
+    });
+
+    set({ isSyncing: true, storageError: null });
+    const localResult = saveLocalScene(doc);
+
+    try {
+      const saved = await upsertProject(sceneId, {
+        name: doc.sceneName,
+        scene: {
+          schemaVersion: doc.schemaVersion,
+          starterMode: doc.starterMode,
+          selectedId: doc.selectedId,
+          nodes: doc.nodes,
+          updatedAt: doc.updatedAt
+        }
+      });
+
+      clearRecoverySnapshot(sceneId);
+      set({
+        isDirty: false,
+        isSyncing: false,
+        syncTarget: "backend",
+        lastSavedAt: saved.updatedAt,
+        storageError: null,
+        recoveryCandidate: null
+      });
+      return { ok: true, target: "backend" };
+    } catch (error) {
+      set({ isSyncing: false });
+      if (error instanceof ApiClientError && error.isOfflineOrDbUnavailable && localResult.ok) {
+        clearRecoverySnapshot(sceneId);
+        set({
+          isDirty: false,
+          syncTarget: "local",
+          lastSavedAt: doc.updatedAt,
+          storageError: null,
+          recoveryCandidate: null
+        });
+        return { ok: true, target: "local" };
+      }
+
+      const message =
+        error instanceof Error ? error.message : "Failed to save project to backend API.";
+      set({ storageError: message });
+      return { ok: false, error: message };
+    }
   },
 
   persistRecoveryDraft: () => {

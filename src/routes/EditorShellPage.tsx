@@ -49,11 +49,14 @@ export function EditorShellPage() {
   const selectedId = useSceneStore((state) => state.selectedId);
   const sceneName = useSceneStore((state) => state.sceneName);
   const isDirty = useSceneStore((state) => state.isDirty);
+  const isSyncing = useSceneStore((state) => state.isSyncing);
+  const syncTarget = useSceneStore((state) => state.syncTarget);
   const lastSavedAt = useSceneStore((state) => state.lastSavedAt);
   const storageError = useSceneStore((state) => state.storageError);
   const recoveryCandidate = useSceneStore((state) => state.recoveryCandidate);
   const initializeScene = useSceneStore((state) => state.initializeScene);
-  const saveToLocal = useSceneStore((state) => state.saveToLocal);
+  const loadRemoteScene = useSceneStore((state) => state.loadRemoteScene);
+  const saveScene = useSceneStore((state) => state.saveScene);
   const persistRecoveryDraft = useSceneStore((state) => state.persistRecoveryDraft);
   const restoreRecovery = useSceneStore((state) => state.restoreRecovery);
   const dismissRecovery = useSceneStore((state) => state.dismissRecovery);
@@ -74,12 +77,14 @@ export function EditorShellPage() {
   );
 
   useEffect(() => {
+    const targetSceneId = projectId ?? "default-studio";
     initializeScene({
-      sceneId: projectId ?? "default-studio",
+      sceneId: targetSceneId,
       sceneName: projectTitle,
       starterMode
     });
-  }, [initializeScene, projectId, projectTitle, starterMode]);
+    void loadRemoteScene(targetSceneId);
+  }, [initializeScene, loadRemoteScene, projectId, projectTitle, starterMode]);
 
   useEffect(() => {
     if (!isDirty) return;
@@ -100,10 +105,12 @@ export function EditorShellPage() {
     ? isEffectivelyLocked(selectedNode.id, buildNodeMap(nodes))
     : false;
 
-  function handleSaveLocal() {
-    const result = saveToLocal();
+  async function handleSaveScene() {
+    const result = await saveScene();
     if (result.ok) {
-      setSaveFeedback("Saved to browser storage");
+      setSaveFeedback(
+        result.target === "backend" ? "Saved to MongoDB" : "Saved locally (DB offline)"
+      );
       setImportError(null);
     }
   }
@@ -163,6 +170,8 @@ export function EditorShellPage() {
           <h1 className="text-sm font-semibold text-ink-primary">{sceneName}</h1>
           {isDirty ? (
             <Badge variant="warning">Unsaved Changes</Badge>
+          ) : lastSavedAt && syncTarget === "backend" ? (
+            <Badge variant="success">Synced to DB</Badge>
           ) : lastSavedAt ? (
             <Badge variant="success">Saved Locally</Badge>
           ) : (
@@ -183,11 +192,12 @@ export function EditorShellPage() {
           <Button
             size="sm"
             variant={isDirty ? "primary" : "secondary"}
-            onClick={handleSaveLocal}
-            title="Save scene to browser localStorage"
+            disabled={isSyncing}
+            onClick={() => void handleSaveScene()}
+            title="Save scene to backend MongoDB (with local browser fallback)"
             icon={<Save className="h-3.5 w-3.5" />}
           >
-            Save
+            {isSyncing ? "Saving..." : "Save"}
           </Button>
           <Button
             size="sm"

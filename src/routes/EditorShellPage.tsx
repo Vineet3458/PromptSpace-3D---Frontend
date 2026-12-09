@@ -1,32 +1,24 @@
-import { Suspense, lazy, useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import {
   ArrowLeft,
-  Box,
-  Camera,
   Download,
-  Eye,
-  EyeOff,
-  Folder,
-  Lightbulb,
-  Lock,
   Redo2,
-  Search,
   Send,
   Settings,
   Sliders,
   Sparkles,
   Undo2,
-  Unlock,
   Upload
 } from "lucide-react";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { TextInput } from "../components/ui/Field";
 import { EmptyState, LoadingState } from "../components/ui/StatePanel";
-import { SAMPLE_PROJECTS, SAMPLE_PROMPT_SUGGESTIONS, SAMPLE_SCENE_NODES } from "../lib/sampleData";
+import { SceneOutliner } from "../features/outliner/SceneOutliner";
 import type { ViewportProjection } from "../features/viewport/SceneContent";
-import type { SampleSceneNode } from "../types/studio";
+import { SAMPLE_PROJECTS, SAMPLE_PROMPT_SUGGESTIONS } from "../lib/sampleData";
+import { useSceneStore } from "../stores/useSceneStore";
 
 const ViewportCanvas = lazy(() =>
   import("../features/viewport/ViewportCanvas").then((mod) => ({ default: mod.ViewportCanvas }))
@@ -34,16 +26,17 @@ const ViewportCanvas = lazy(() =>
 
 type MobileTab = "viewport" | "outliner" | "properties" | "assistant";
 
-function NodeIcon({ kind }: { kind: SampleSceneNode["kind"] }) {
-  if (kind === "group") return <Folder className="h-3.5 w-3.5 text-amber-400" />;
-  if (kind === "light") return <Lightbulb className="h-3.5 w-3.5 text-yellow-400" />;
-  if (kind === "camera") return <Camera className="h-3.5 w-3.5 text-sky-400" />;
-  return <Box className="h-3.5 w-3.5 text-accent-400" />;
+function formatNumber(value: number): string {
+  return Number.isInteger(value) ? String(value) : value.toFixed(2);
+}
+
+function radToDeg(rad: number): number {
+  return Math.round((rad * 180) / Math.PI);
 }
 
 /**
- * Desktop-first dark 3D editor shell with live React Three Fiber 3D viewport (Step 2).
- * Outliner selection synchronization and object mutations arrive in Steps 3–4.
+ * Desktop-first dark 3D editor shell with live React Three Fiber viewport
+ * and Zustand-backed Scene Hierarchy & selection synchronization (Step 3).
  */
 export function EditorShellPage() {
   const { projectId } = useParams();
@@ -51,31 +44,29 @@ export function EditorShellPage() {
 
   const matchedSample = SAMPLE_PROJECTS.find((p) => p.id === projectId);
   const projectTitle = searchParams.get("name") ?? matchedSample?.name ?? "Untitled Studio Scene";
-  const starterMode = searchParams.get("starter") ?? "sample-room";
+  const starterMode = searchParams.get("starter") === "blank" ? "blank" : "sample-room";
   const initialPrompt = searchParams.get("prompt") ?? "";
+
+  const nodes = useSceneStore((state) => state.nodes);
+  const selectedId = useSceneStore((state) => state.selectedId);
+  const initializeScene = useSceneStore((state) => state.initializeScene);
 
   const [projection, setProjection] = useState<ViewportProjection>("perspective");
   const [mobileTab, setMobileTab] = useState<MobileTab>("viewport");
-  const [outlinerQuery, setOutlinerQuery] = useState("");
-  const [selectedId, setSelectedId] = useState<string | null>(
-    starterMode === "blank" ? null : (SAMPLE_SCENE_NODES[1]?.id ?? null)
-  );
   const [promptInput, setPromptInput] = useState(initialPrompt);
   const [promptHistory, setPromptHistory] = useState<string[]>(
     initialPrompt ? [initialPrompt] : []
   );
 
-  const activeNodes = useMemo(
-    () => (starterMode === "blank" ? [] : SAMPLE_SCENE_NODES),
-    [starterMode]
-  );
+  useEffect(() => {
+    initializeScene({
+      sceneId: projectId ?? "default-studio",
+      sceneName: projectTitle,
+      starterMode
+    });
+  }, [initializeScene, projectId, projectTitle, starterMode]);
 
-  const filteredNodes = useMemo(() => {
-    const q = outlinerQuery.trim().toLowerCase();
-    return activeNodes.filter((node) => !q || node.name.toLowerCase().includes(q));
-  }, [activeNodes, outlinerQuery]);
-
-  const selectedNode = activeNodes.find((n) => n.id === selectedId) ?? null;
+  const selectedNode = nodes.find((node) => node.id === selectedId) ?? null;
 
   function handlePromptPreview() {
     const trimmed = promptInput.trim();
@@ -96,7 +87,7 @@ export function EditorShellPage() {
           </Link>
           <span className="h-4 w-px bg-surface-700" aria-hidden="true" />
           <h1 className="text-sm font-semibold text-ink-primary">{projectTitle}</h1>
-          <Badge variant="warning">Shell Preview · Unsaved</Badge>
+          <Badge variant="warning">Local Scene · Unsaved</Badge>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -204,86 +195,11 @@ export function EditorShellPage() {
       </div>
 
       {/* Main Workspace Grid */}
-      <div className="grid flex-1 grid-cols-1 lg:grid-cols-[270px_minmax(0,1fr)_300px]">
+      <div className="grid flex-1 grid-cols-1 lg:grid-cols-[290px_minmax(0,1fr)_300px]">
         {/* Left Panel: Scene Hierarchy */}
-        <aside
-          aria-label="Scene hierarchy"
-          className={`${
-            mobileTab === "outliner" ? "flex" : "hidden"
-          } flex-col border-r border-surface-700 bg-surface-900 lg:flex`}
-        >
-          <div className="flex items-center justify-between border-b border-surface-700 px-3 py-2.5">
-            <span className="text-xs font-semibold tracking-wider text-ink-secondary uppercase">
-              Scene Hierarchy
-            </span>
-            <Badge variant="neutral">{activeNodes.length}</Badge>
-          </div>
-          <div className="border-b border-surface-700 p-2.5">
-            <div className="relative">
-              <Search className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-ink-muted" />
-              <TextInput
-                aria-label="Filter scene objects"
-                placeholder="Filter outliner..."
-                value={outlinerQuery}
-                onChange={(e) => setOutlinerQuery(e.target.value)}
-                className="py-1.5 pl-8 text-xs"
-              />
-            </div>
-          </div>
+        <SceneOutliner className={`${mobileTab === "outliner" ? "flex" : "hidden"} lg:flex`} />
 
-          <div className="flex-1 overflow-y-auto p-2">
-            {filteredNodes.length === 0 ? (
-              <EmptyState
-                title={activeNodes.length === 0 ? "Empty scene tree" : "No objects found"}
-                description={
-                  activeNodes.length === 0
-                    ? "Object creation & scene graph management arrive in Steps 3–4."
-                    : "Try clearing the hierarchy filter."
-                }
-              />
-            ) : (
-              <ul className="space-y-1">
-                {filteredNodes.map((node) => {
-                  const isSelected = node.id === selectedId;
-                  return (
-                    <li key={node.id}>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedId(node.id)}
-                        className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs transition-colors ${
-                          node.parentId ? "pl-6" : ""
-                        } ${
-                          isSelected
-                            ? "bg-accent-500/15 text-accent-400"
-                            : "text-ink-secondary hover:bg-surface-850 hover:text-ink-primary"
-                        }`}
-                      >
-                        <span className="flex min-w-0 items-center gap-2">
-                          <NodeIcon kind={node.kind} />
-                          <span className="truncate">{node.name}</span>
-                        </span>
-                        <span className="flex items-center gap-1.5 text-ink-muted">
-                          {node.visible ? (
-                            <Eye className="h-3 w-3" />
-                          ) : (
-                            <EyeOff className="h-3 w-3" />
-                          )}
-                          {node.locked ? (
-                            <Lock className="h-3 w-3" />
-                          ) : (
-                            <Unlock className="h-3 w-3 opacity-40" />
-                          )}
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-        </aside>
-
-        {/* Center Viewport Placeholder + Bottom AI Assistant */}
+        {/* Center 3D Viewport + Bottom AI Assistant */}
         <div className="flex min-w-0 flex-col">
           <section
             aria-label="3D Viewport"
@@ -302,11 +218,7 @@ export function EditorShellPage() {
                   </div>
                 }
               >
-                <ViewportCanvas
-                  projection={projection}
-                  showStarterPrimitives={starterMode !== "blank"}
-                  selectedLabel={selectedNode?.name ?? null}
-                />
+                <ViewportCanvas projection={projection} />
               </Suspense>
             </div>
           </section>
@@ -389,28 +301,40 @@ export function EditorShellPage() {
             {!selectedNode ? (
               <EmptyState
                 title="No object selected"
-                description="Select an item in the Scene Hierarchy to preview its transform and material properties."
+                description="Click an object in the 3D viewport or Scene Hierarchy to inspect its properties."
               />
             ) : (
               <>
                 <div className="rounded-lg border border-surface-700 bg-surface-950 p-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-ink-primary">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-xs font-semibold text-ink-primary">
                       {selectedNode.name}
                     </span>
-                    <Badge variant="accent">{selectedNode.kind}</Badge>
+                    <Badge variant="accent">
+                      {selectedNode.kind === "mesh" ? selectedNode.primitive : "group"}
+                    </Badge>
                   </div>
-                  <p className="mt-1 text-[11px] text-ink-muted">
-                    Dimensions: {selectedNode.dimensions}
-                  </p>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    <Badge variant={selectedNode.visible ? "success" : "warning"}>
+                      {selectedNode.visible ? "Visible" : "Hidden"}
+                    </Badge>
+                    <Badge variant={selectedNode.locked ? "warning" : "neutral"}>
+                      {selectedNode.locked ? "Locked" : "Unlocked"}
+                    </Badge>
+                  </div>
+                  {selectedNode.kind === "mesh" && (
+                    <p className="mt-2 text-[11px] text-ink-muted">
+                      Dimensions: {selectedNode.dimensions}
+                    </p>
+                  )}
                 </div>
 
                 {(
                   [
-                    ["Position (m)", selectedNode.position],
-                    ["Rotation (°)", selectedNode.rotation],
-                    ["Scale", selectedNode.scale]
-                  ] as Array<[string, [number, number, number]]>
+                    ["Position (m)", selectedNode.position.map(formatNumber)],
+                    ["Rotation (°)", selectedNode.rotation.map((r) => String(radToDeg(r)))],
+                    ["Scale", selectedNode.scale.map(formatNumber)]
+                  ] as Array<[string, string[]]>
                 ).map(([label, vec]) => (
                   <div key={label} className="space-y-1.5">
                     <span className="block text-[11px] font-medium text-ink-secondary">
@@ -430,19 +354,27 @@ export function EditorShellPage() {
                   </div>
                 ))}
 
-                <div className="space-y-1.5 border-t border-surface-700 pt-3">
-                  <span className="block text-[11px] font-medium text-ink-secondary">
-                    Material (Placeholder)
-                  </span>
-                  <div className="flex items-center gap-2.5 rounded-md border border-surface-700 bg-surface-950 px-2.5 py-2 text-xs">
-                    <span
-                      className="h-4 w-4 rounded border border-surface-700"
-                      style={{ backgroundColor: selectedNode.colorHex }}
-                      aria-hidden="true"
-                    />
-                    <span className="truncate text-ink-primary">{selectedNode.materialLabel}</span>
+                {selectedNode.kind === "mesh" && (
+                  <div className="space-y-1.5 border-t border-surface-700 pt-3">
+                    <span className="block text-[11px] font-medium text-ink-secondary">
+                      Material
+                    </span>
+                    <div className="flex items-center gap-2.5 rounded-md border border-surface-700 bg-surface-950 px-2.5 py-2 text-xs">
+                      <span
+                        className="h-4 w-4 rounded border border-surface-700"
+                        style={{ backgroundColor: selectedNode.material.color }}
+                        aria-hidden="true"
+                      />
+                      <span className="truncate text-ink-primary">
+                        {selectedNode.material.label}
+                      </span>
+                    </div>
                   </div>
-                </div>
+                )}
+
+                <p className="text-[11px] leading-relaxed text-ink-muted">
+                  Numeric transform editing and gizmos arrive in Step 4.
+                </p>
               </>
             )}
           </div>

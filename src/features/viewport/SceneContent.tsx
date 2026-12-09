@@ -5,9 +5,9 @@ import {
   DEFAULT_CAMERA_POSITION,
   DEFAULT_CAMERA_TARGET,
   DEFAULT_ORTHO_ZOOM,
-  DEFAULT_PERSPECTIVE_FOV,
-  STARTER_PRIMITIVES
+  DEFAULT_PERSPECTIVE_FOV
 } from "./primitives";
+import { useSceneStore } from "../../stores/useSceneStore";
 import { ScenePrimitives } from "./ScenePrimitives";
 
 export type ViewportProjection = "perspective" | "orthographic";
@@ -16,21 +16,15 @@ interface SceneContentProps {
   projection: ViewportProjection;
   showGrid: boolean;
   showAxes: boolean;
-  showStarterPrimitives: boolean;
   resetSignal: number;
 }
 
-/** Core Three.js scene graph: cameras, orbit controls, lighting, ground plane, grid, axes, and starter primitives. */
-export function SceneContent({
-  projection,
-  showGrid,
-  showAxes,
-  showStarterPrimitives,
-  resetSignal
-}: SceneContentProps) {
+/** Core Three.js scene graph: cameras, orbit controls, lighting, ground plane, grid, axes, and scene meshes. */
+export function SceneContent({ projection, showGrid, showAxes, resetSignal }: SceneContentProps) {
   const controlsRef = useRef<ComponentRef<typeof OrbitControls>>(null);
   const perspCamRef = useRef<THREE.PerspectiveCamera>(null);
   const orthoCamRef = useRef<THREE.OrthographicCamera>(null);
+  const selectNode = useSceneStore((state) => state.selectNode);
 
   useEffect(() => {
     const activeCam = projection === "perspective" ? perspCamRef.current : orthoCamRef.current;
@@ -104,7 +98,18 @@ export function SceneContent({
       <directionalLight position={[-5, 4, -4]} intensity={0.4} color="#93c5fd" />
 
       {/* Ground plane slightly below grid/axes to prevent z-fighting */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]} receiveShadow name="ground-plane">
+      <mesh
+        rotation={[-Math.PI / 2, 0, 0]}
+        position={[0, 0, 0]}
+        receiveShadow
+        name="ground-plane"
+        onClick={(event) => {
+          if (event.delta <= 4) {
+            event.stopPropagation();
+            selectNode(null);
+          }
+        }}
+      >
         <planeGeometry args={[60, 60]} />
         <meshStandardMaterial color="#0d1119" roughness={0.92} metalness={0.05} />
       </mesh>
@@ -127,7 +132,7 @@ export function SceneContent({
 
       {showAxes && <axesHelper args={[3]} position={[0, 0.005, 0]} />}
 
-      {showStarterPrimitives && <ScenePrimitives primitives={STARTER_PRIMITIVES} />}
+      <ScenePrimitives />
     </>
   );
 }

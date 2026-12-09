@@ -1,4 +1,4 @@
-import type { SampleAsset, SampleProject, SampleSceneNode } from "../types/studio";
+import type { SampleAsset, SampleProject } from "../types/studio";
 
 export const SAMPLE_PROJECTS: SampleProject[] = [
   {
@@ -28,79 +28,6 @@ export const SAMPLE_PROJECTS: SampleProject[] = [
     objectCount: 6,
     updatedAtLabel: "Sample template",
     isSample: true
-  }
-];
-
-export const SAMPLE_SCENE_NODES: SampleSceneNode[] = [
-  {
-    id: "node-room-group",
-    name: "Studio Room",
-    kind: "group",
-    parentId: null,
-    visible: true,
-    locked: false,
-    position: [0, 0, 0],
-    rotation: [0, 0, 0],
-    scale: [1, 1, 1],
-    dimensions: "6.0m × 3.2m × 5.0m",
-    materialLabel: "Group Container",
-    colorHex: "#334155"
-  },
-  {
-    id: "node-desk",
-    name: "Curved Glass Desk",
-    kind: "mesh",
-    parentId: "node-room-group",
-    visible: true,
-    locked: false,
-    position: [0, 0.75, -0.8],
-    rotation: [0, 0, 0],
-    scale: [1, 1, 1],
-    dimensions: "1.8m × 0.75m × 0.85m",
-    materialLabel: "Tinted Glass (Placeholder)",
-    colorHex: "#14b8a6"
-  },
-  {
-    id: "node-chair",
-    name: "Ergonomic Chair",
-    kind: "mesh",
-    parentId: "node-room-group",
-    visible: true,
-    locked: false,
-    position: [0.1, 0.45, 0.3],
-    rotation: [0, 18, 0],
-    scale: [1, 1, 1],
-    dimensions: "0.68m × 1.15m × 0.68m",
-    materialLabel: "Matte Charcoal (Placeholder)",
-    colorHex: "#475569"
-  },
-  {
-    id: "node-key-light",
-    name: "Warm Key Light",
-    kind: "light",
-    parentId: null,
-    visible: true,
-    locked: false,
-    position: [2.2, 2.8, 1.4],
-    rotation: [-35, 25, 0],
-    scale: [1, 1, 1],
-    dimensions: "Point / Spot Rig",
-    materialLabel: "3200K Warm White",
-    colorHex: "#f59e0b"
-  },
-  {
-    id: "node-main-camera",
-    name: "Main Viewport Camera",
-    kind: "camera",
-    parentId: null,
-    visible: true,
-    locked: true,
-    position: [3.6, 2.2, 4.2],
-    rotation: [-18, 38, 0],
-    scale: [1, 1, 1],
-    dimensions: "FOV 50°",
-    materialLabel: "Perspective Rig",
-    colorHex: "#60a5fa"
   }
 ];
 

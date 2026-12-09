@@ -10,21 +10,6 @@ export interface SampleProject {
   isSample: true;
 }
 
-export interface SampleSceneNode {
-  id: string;
-  name: string;
-  kind: "group" | "mesh" | "light" | "camera";
-  parentId: string | null;
-  visible: boolean;
-  locked: boolean;
-  position: [number, number, number];
-  rotation: [number, number, number];
-  scale: [number, number, number];
-  dimensions: string;
-  materialLabel: string;
-  colorHex: string;
-}
-
 export type AssetCategory = "Furniture" | "Architecture" | "Lighting" | "Props" | "Nature";
 
 export interface SampleAsset {

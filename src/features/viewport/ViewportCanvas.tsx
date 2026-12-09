@@ -4,32 +4,31 @@ import { Axis3D, Grid3x3, RotateCcw } from "lucide-react";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { ErrorState } from "../../components/ui/StatePanel";
+import { useSceneStore } from "../../stores/useSceneStore";
 import { SceneContent, type ViewportProjection } from "./SceneContent";
 import { ViewportErrorBoundary } from "./ViewportErrorBoundary";
 import { detectWebGLSupport } from "./webgl";
 
 interface ViewportCanvasProps {
   projection: ViewportProjection;
-  showStarterPrimitives: boolean;
-  selectedLabel?: string | null;
 }
 
 /**
  * Interactive Three.js / React Three Fiber viewport container.
- * Handles WebGL support detection, context-loss recovery, ErrorBoundary fallback,
- * responsive container sizing, and viewport camera/helper HUD controls.
+ * Synchronizes object selection with `useSceneStore` and handles WebGL safety & HUD controls.
  */
-export function ViewportCanvas({
-  projection,
-  showStarterPrimitives,
-  selectedLabel
-}: ViewportCanvasProps) {
+export function ViewportCanvas({ projection }: ViewportCanvasProps) {
   const [webglSupport, setWebglSupport] = useState(() => detectWebGLSupport());
   const [contextLost, setContextLost] = useState(false);
   const [canvasKey, setCanvasKey] = useState(0);
   const [resetSignal, setResetSignal] = useState(0);
   const [showGrid, setShowGrid] = useState(true);
   const [showAxes, setShowAxes] = useState(true);
+
+  const nodes = useSceneStore((state) => state.nodes);
+  const selectedId = useSceneStore((state) => state.selectedId);
+  const selectNode = useSceneStore((state) => state.selectNode);
+  const selectedNode = nodes.find((node) => node.id === selectedId) ?? null;
 
   const canvasElementRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -87,6 +86,7 @@ export function ViewportCanvas({
           dpr={[1, 2]}
           gl={{ antialias: true, powerPreference: "high-performance" }}
           className="h-full w-full outline-none"
+          onPointerMissed={() => selectNode(null)}
           onCreated={({ gl }) => {
             const previous = canvasElementRef.current;
             if (previous && previous !== gl.domElement) {
@@ -102,7 +102,6 @@ export function ViewportCanvas({
             projection={projection}
             showGrid={showGrid}
             showAxes={showAxes}
-            showStarterPrimitives={showStarterPrimitives}
             resetSignal={resetSignal}
           />
         </Canvas>
@@ -110,10 +109,15 @@ export function ViewportCanvas({
 
       {/* Top-left Status Badges */}
       <div className="pointer-events-none absolute top-3 left-3 flex flex-wrap items-center gap-2">
-        <Badge variant="accent">R3F Viewport (Step 2)</Badge>
+        <Badge variant="accent">R3F Viewport (Step 3)</Badge>
         <Badge variant="neutral">Camera: {projection}</Badge>
-        {!showStarterPrimitives && <Badge variant="neutral">Blank Stage</Badge>}
-        {selectedLabel && <Badge variant="success">Outliner Preview: {selectedLabel}</Badge>}
+        {nodes.length === 0 && <Badge variant="neutral">Empty Stage</Badge>}
+        {selectedNode && (
+          <Badge variant={selectedNode.locked ? "warning" : "success"}>
+            Selected: {selectedNode.name}
+            {selectedNode.locked ? " (Locked)" : ""}
+          </Badge>
+        )}
       </div>
 
       {/* Top-right Viewport Controls */}
@@ -151,7 +155,7 @@ export function ViewportCanvas({
 
       {/* Bottom-left Navigation Hint */}
       <div className="pointer-events-none absolute bottom-3 left-3 hidden rounded-md border border-surface-700/80 bg-surface-900/80 px-2.5 py-1 text-[11px] text-ink-secondary backdrop-blur sm:block">
-        Left-drag: Orbit · Right-drag: Pan · Scroll: Zoom
+        Click object: Select · Left-drag: Orbit · Right-drag: Pan · Scroll: Zoom
       </div>
 
       {/* WebGL Context Lost Overlay */}

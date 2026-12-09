@@ -1,9 +1,22 @@
 import { useState } from "react";
-import { NavLink, Outlet } from "react-router";
-import { Box, FolderKanban, Layers, Menu, PlusSquare, Settings, X } from "lucide-react";
+import { Link, NavLink, Outlet } from "react-router";
+import {
+  Box,
+  FolderKanban,
+  Layers,
+  LogIn,
+  LogOut,
+  Menu,
+  PlusSquare,
+  Settings,
+  User,
+  X
+} from "lucide-react";
 import { APP_NAME, APP_VERSION } from "../../types/api";
 import { Badge } from "../ui/Badge";
+import { Button } from "../ui/Button";
 import { useApiHealth } from "../../hooks/useApiHealth";
+import { useAuthStore } from "../../stores/useAuthStore";
 
 const navItems = [
   { to: "/", label: "Dashboard", icon: FolderKanban, end: true },
@@ -17,6 +30,9 @@ const navItems = [
 export function AppShell() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const { health } = useApiHealth();
+  const user = useAuthStore((state) => state.user);
+  const authStatus = useAuthStore((state) => state.status);
+  const logout = useAuthStore((state) => state.logout);
 
   return (
     <div className="flex min-h-screen flex-col bg-surface-950 text-ink-primary">
@@ -56,13 +72,53 @@ export function AppShell() {
 
           <div className="flex items-center gap-2">
             {health.status === "ok" && health.data.database === "connected" && (
-              <Badge variant="success">API + DB Online</Badge>
+              <Badge variant="success" className="hidden sm:inline-flex">
+                API + DB Online
+              </Badge>
             )}
             {health.status === "ok" && health.data.database !== "connected" && (
-              <Badge variant="warning">API Online · DB Offline</Badge>
+              <Badge variant="warning" className="hidden sm:inline-flex">
+                API Online · DB Offline
+              </Badge>
             )}
-            {health.status === "loading" && <Badge variant="warning">API Checking</Badge>}
-            {health.status === "error" && <Badge variant="neutral">Local Mode</Badge>}
+            {health.status === "loading" && (
+              <Badge variant="warning" className="hidden sm:inline-flex">
+                API Checking
+              </Badge>
+            )}
+            {health.status === "error" && (
+              <Badge variant="neutral" className="hidden sm:inline-flex">
+                Local Mode
+              </Badge>
+            )}
+
+            {authStatus === "authenticated" && user ? (
+              <div className="flex items-center gap-1.5">
+                <Link
+                  to="/settings"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-surface-700 bg-surface-850 px-2.5 py-1 text-xs font-medium text-ink-primary hover:bg-surface-800"
+                >
+                  <User className="h-3.5 w-3.5 text-accent-400" />
+                  <span className="max-w-[110px] truncate">{user.name}</span>
+                </Link>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label="Sign out"
+                  title="Sign out"
+                  onClick={() => void logout()}
+                  icon={<LogOut className="h-3.5 w-3.5" />}
+                >
+                  <span className="hidden sm:inline">Sign Out</span>
+                </Button>
+              </div>
+            ) : (
+              <Link to="/login">
+                <Button size="sm" variant="secondary" icon={<LogIn className="h-3.5 w-3.5" />}>
+                  Sign In
+                </Button>
+              </Link>
+            )}
 
             <button
               type="button"

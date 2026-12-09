@@ -73,13 +73,19 @@ export function NewProjectPage() {
           });
           targetId = retryCreated.projectId;
         } catch (retryErr) {
-          if (!(retryErr instanceof ApiClientError && retryErr.isOfflineOrDbUnavailable)) {
+          if (!(
+            retryErr instanceof ApiClientError &&
+            (retryErr.isUnauthorized || retryErr.isOfflineOrDbUnavailable)
+          )) {
             setError(retryErr instanceof Error ? retryErr.message : "Failed to create project.");
             setSubmitting(false);
             return;
           }
         }
-      } else if (!(err instanceof ApiClientError && err.isOfflineOrDbUnavailable)) {
+      } else if (!(
+        err instanceof ApiClientError &&
+        (err.isUnauthorized || err.isOfflineOrDbUnavailable)
+      )) {
         setError(err instanceof Error ? err.message : "Failed to create project.");
         setSubmitting(false);
         return;

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
-import { ArrowRight, Box, Database, Plus, Search, Sparkles, Trash2 } from "lucide-react";
+import { ArrowRight, Box, Database, LogIn, Plus, Search, Sparkles, Trash2 } from "lucide-react";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { Card, CardContent } from "../components/ui/Card";
@@ -10,6 +10,7 @@ import { deleteLocalScene, listLocalScenes } from "../lib/localPersistence";
 import { ApiClientError, deleteProject, listProjects } from "../lib/projectsApi";
 import { SAMPLE_PROJECTS } from "../lib/sampleData";
 import type { SceneDocument } from "../lib/sceneSchema";
+import { useAuthStore } from "../stores/useAuthStore";
 import type { ProjectSummaryDto } from "../types/api";
 import type { ProjectCategory } from "../types/studio";
 
@@ -25,20 +26,32 @@ const CATEGORIES: Array<"All" | ProjectCategory> = [
 
 /** Studio dashboard showing MongoDB projects (when connected), local saves, and sample templates. */
 export function DashboardPage() {
+  const authStatus = useAuthStore((state) => state.status);
+  const authUser = useAuthStore((state) => state.user);
+
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<"All" | ProjectCategory>("All");
   const [previewMode, setPreviewMode] = useState<ViewPreviewMode>("normal");
   const [savedScenes, setSavedScenes] = useState<SceneDocument[]>(() => listLocalScenes());
   const [remoteProjects, setRemoteProjects] = useState<ProjectSummaryDto[]>([]);
-  const [remoteStatus, setRemoteStatus] = useState<"loading" | "online" | "offline" | "error">(
-    "loading"
-  );
+  const [remoteStatus, setRemoteStatus] = useState<
+    "loading" | "online" | "unauthenticated" | "offline" | "error"
+  >("loading");
   const [remoteError, setRemoteError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (authStatus === "loading") return;
     let active = true;
 
     async function loadRemote() {
+      if (authStatus === "unauthenticated") {
+        setRemoteProjects([]);
+        setRemoteStatus("unauthenticated");
+        setRemoteError(null);
+        return;
+      }
+
+      setRemoteStatus("loading");
       try {
         const list = await listProjects();
         if (!active) return;
@@ -47,6 +60,12 @@ export function DashboardPage() {
         setRemoteError(null);
       } catch (error) {
         if (!active) return;
+        if (error instanceof ApiClientError && error.isUnauthorized) {
+          setRemoteProjects([]);
+          setRemoteStatus("unauthenticated");
+          setRemoteError(null);
+          return;
+        }
         if (error instanceof ApiClientError && error.isOfflineOrDbUnavailable) {
           setRemoteStatus("offline");
           setRemoteError(null);
@@ -61,7 +80,7 @@ export function DashboardPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [authStatus]);
 
   const savedById = useMemo(
     () => new Map(savedScenes.map((doc) => [doc.sceneId, doc])),
@@ -111,8 +130,13 @@ export function DashboardPage() {
       <section className="flex flex-col justify-between gap-4 rounded-xl border border-surface-700 bg-surface-900 p-6 lg:flex-row lg:items-center">
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="accent">Step 6 · Backend + MongoDB</Badge>
-            {remoteStatus === "online" && <Badge variant="success">Database Connected</Badge>}
+            <Badge variant="accent">Step 7 · Authenticated Studio</Badge>
+            {remoteStatus === "online" && authUser && (
+              <Badge variant="success">Signed in as {authUser.name}</Badge>
+            )}
+            {remoteStatus === "unauthenticated" && (
+              <Badge variant="warning">Guest Mode · Sign in for DB Sync</Badge>
+            )}
             {remoteStatus === "offline" && (
               <Badge variant="neutral">Local Fallback (DB Offline)</Badge>
             )}
@@ -124,6 +148,13 @@ export function DashboardPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
+          {remoteStatus === "unauthenticated" && (
+            <Link to="/login">
+              <Button variant="secondary" icon={<LogIn className="h-4 w-4" />}>
+                Sign In
+              </Button>
+            </Link>
+          )}
           <Link to="/editor">
             <Button variant="secondary" icon={<Box className="h-4 w-4" />}>
               Open Editor

@@ -108,9 +108,15 @@ export function EditorShellPage() {
   async function handleSaveScene() {
     const result = await saveScene();
     if (result.ok) {
-      setSaveFeedback(
-        result.target === "backend" ? "Saved to MongoDB" : "Saved locally (DB offline)"
-      );
+      if (result.target === "backend") {
+        setSaveFeedback("Saved to MongoDB");
+      } else {
+        setSaveFeedback(
+          result.reason === "unauthenticated"
+            ? "Saved locally (sign in for DB sync)"
+            : "Saved locally (DB offline)"
+        );
+      }
       setImportError(null);
     }
   }

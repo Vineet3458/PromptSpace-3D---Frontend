@@ -62,7 +62,8 @@ interface SceneStoreState {
 
   saveToLocal: () => { ok: true } | { ok: false; error: string };
   saveScene: () => Promise<
-    { ok: true; target: "backend" | "local" } | { ok: false; error: string }
+    | { ok: true; target: "backend" | "local"; reason?: "unauthenticated" | "offline" }
+    | { ok: false; error: string }
   >;
   persistRecoveryDraft: () => void;
   restoreRecovery: () => boolean;
@@ -198,7 +199,7 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     } catch (error) {
       if (
         error instanceof ApiClientError &&
-        (error.status === 404 || error.isOfflineOrDbUnavailable)
+        (error.status === 404 || error.isUnauthorized || error.isOfflineOrDbUnavailable)
       ) {
         return;
       }
@@ -496,7 +497,11 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       return { ok: true, target: "backend" };
     } catch (error) {
       set({ isSyncing: false });
-      if (error instanceof ApiClientError && error.isOfflineOrDbUnavailable && localResult.ok) {
+      if (
+        error instanceof ApiClientError &&
+        (error.isUnauthorized || error.isOfflineOrDbUnavailable) &&
+        localResult.ok
+      ) {
         clearRecoverySnapshot(sceneId);
         set({
           isDirty: false,
@@ -505,7 +510,11 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
           storageError: null,
           recoveryCandidate: null
         });
-        return { ok: true, target: "local" };
+        return {
+          ok: true,
+          target: "local",
+          reason: error.isUnauthorized ? "unauthenticated" : "offline"
+        };
       }
 
       const message =

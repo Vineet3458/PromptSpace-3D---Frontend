@@ -142,4 +142,49 @@ describe("sceneSchema & localPersistence", () => {
     deleteLocalScene("local-room");
     expect(loadLocalScene("local-room")).toEqual({ status: "missing" });
   });
+
+  it("validates GLB asset nodes and blocks unsafe data or script model URLs", () => {
+    const assetNode = {
+      id: "asset-1",
+      name: "Modular Studio Desk",
+      kind: "asset" as const,
+      parentId: null,
+      visible: true,
+      locked: false,
+      position: [0, 0, 0] as [number, number, number],
+      rotation: [0, 0, 0] as [number, number, number],
+      scale: [1, 1, 1] as [number, number, number],
+      assetId: "asset-studio-desk",
+      modelUrl: "/assets/models/studio-desk.glb",
+      format: "glb" as const,
+      dimensions: "1.6m × 0.77m × 0.78m",
+      source: "PromptSpace 3D Starter Pack (Self-hosted GLB)",
+      license: "CC0-1.0",
+      attribution: "Authored for PromptSpace 3D (CC0 1.0 Universal)"
+    };
+
+    const valid = serializeSceneDocument({
+      sceneId: "asset-scene",
+      sceneName: "Asset Scene",
+      starterMode: "sample-room",
+      selectedId: "asset-1",
+      nodes: [assetNode]
+    });
+
+    const parsed = parseSceneJsonText(JSON.stringify(valid));
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.document.nodes[0]).toMatchObject({
+        kind: "asset",
+        assetId: "asset-studio-desk",
+        modelUrl: "/assets/models/studio-desk.glb"
+      });
+    }
+
+    const unsafe = {
+      ...valid,
+      nodes: [{ ...assetNode, modelUrl: "data:model/gltf-binary;base64,AAAA" }]
+    };
+    expect(validateSceneDocument(unsafe).ok).toBe(false);
+  });
 });

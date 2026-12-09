@@ -1,10 +1,16 @@
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { TransformControls, useHelper } from "@react-three/drei";
-import { BoxHelper, type Mesh } from "three";
+import type { Mesh } from "three";
 import { buildNodeMap, isEffectivelyLocked, isEffectivelyVisible } from "../../lib/sceneGraph";
-import { SNAP_INCREMENTS } from "../../lib/transform";
 import { useSceneStore } from "../../stores/useSceneStore";
-import type { PrimitiveKind, SceneMeshNode, TransformMode, Vec3 } from "../../types/scene";
+import type {
+  PrimitiveKind,
+  SceneAssetNode,
+  SceneMeshNode,
+  TransformMode,
+  Vec3
+} from "../../types/scene";
+import { SceneAssetItem } from "./SceneAssetItem";
+import { SceneTransformControls } from "./SceneTransformControls";
 
 function PrimitiveGeometry({ kind }: { kind: PrimitiveKind }) {
   switch (kind) {
@@ -21,11 +27,6 @@ function PrimitiveGeometry({ kind }: { kind: PrimitiveKind }) {
     case "plane":
       return <boxGeometry args={[1.6, 0.04, 1.6]} />;
   }
-}
-
-function SelectionBox({ targetRef }: { targetRef: RefObject<Mesh | null> }) {
-  useHelper(targetRef as RefObject<Mesh>, BoxHelper, "#2dd4bf");
-  return null;
 }
 
 interface SceneMeshItemProps {
@@ -93,28 +94,17 @@ function SceneMeshItem({
         />
       </mesh>
 
-      {isSelected && <SelectionBox targetRef={meshRef} />}
-
-      {isSelected && !effectivelyLocked && gizmoTarget && (
-        <TransformControls
-          key={`${node.id}-${transformMode}`}
-          object={gizmoTarget}
-          mode={transformMode}
-          translationSnap={snapEnabled ? SNAP_INCREMENTS.translate : null}
-          rotationSnap={snapEnabled ? SNAP_INCREMENTS.rotate : null}
-          scaleSnap={snapEnabled ? SNAP_INCREMENTS.scale : null}
-          size={0.75}
-          onMouseDown={() => onGizmoDragStateChange(true)}
-          onMouseUp={() => {
-            onCommitTransform(node.id, {
-              position: [gizmoTarget.position.x, gizmoTarget.position.y, gizmoTarget.position.z],
-              rotation: [gizmoTarget.rotation.x, gizmoTarget.rotation.y, gizmoTarget.rotation.z],
-              scale: [gizmoTarget.scale.x, gizmoTarget.scale.y, gizmoTarget.scale.z]
-            });
-            onGizmoDragStateChange(false);
-          }}
-        />
-      )}
+      <SceneTransformControls
+        nodeId={node.id}
+        targetRef={meshRef}
+        gizmoTarget={gizmoTarget}
+        isSelected={isSelected}
+        effectivelyLocked={effectivelyLocked}
+        transformMode={transformMode}
+        snapEnabled={snapEnabled}
+        onGizmoDragStateChange={onGizmoDragStateChange}
+        onCommitTransform={onCommitTransform}
+      />
     </>
   );
 }
@@ -125,8 +115,8 @@ interface ScenePrimitivesProps {
 }
 
 /**
- * Renders visible mesh nodes from the Zustand scene store, attaches the active
- * TransformControls gizmo to the selected unlocked mesh, and commits transforms safely.
+ * Renders visible mesh primitives and GLB asset nodes from the Zustand scene store,
+ * attaching shared selection and TransformControls gizmos cleanly.
  */
 export function ScenePrimitives({
   isDraggingGizmoRef,
@@ -156,10 +146,34 @@ export function ScenePrimitives({
     [nodes, nodeMap]
   );
 
+  const visibleAssets = useMemo(
+    () =>
+      nodes.filter(
+        (node): node is SceneAssetNode =>
+          node.kind === "asset" && isEffectivelyVisible(node.id, nodeMap)
+      ),
+    [nodes, nodeMap]
+  );
+
   return (
     <group name="scene-objects">
       {visibleMeshes.map((node) => (
         <SceneMeshItem
+          key={node.id}
+          node={node}
+          isSelected={node.id === selectedId}
+          effectivelyLocked={isEffectivelyLocked(node.id, nodeMap)}
+          transformMode={transformMode}
+          snapEnabled={snapEnabled}
+          isDraggingGizmoRef={isDraggingGizmoRef}
+          onSelect={selectNode}
+          onGizmoDragStateChange={onGizmoDragStateChange}
+          onCommitTransform={updateNodeTransform}
+        />
+      ))}
+
+      {visibleAssets.map((node) => (
+        <SceneAssetItem
           key={node.id}
           node={node}
           isSelected={node.id === selectedId}

@@ -33,7 +33,18 @@ export interface SceneMeshNode extends BaseSceneNode {
   material: SceneMaterial;
 }
 
-export type SceneNode = SceneGroupNode | SceneMeshNode;
+export interface SceneAssetNode extends BaseSceneNode {
+  kind: "asset";
+  assetId: string;
+  modelUrl: string;
+  format: "glb";
+  dimensions: string;
+  source: string;
+  license: string;
+  attribution: string;
+}
+
+export type SceneNode = SceneGroupNode | SceneMeshNode | SceneAssetNode;
 
 export interface OutlinerEntry {
   node: SceneNode;

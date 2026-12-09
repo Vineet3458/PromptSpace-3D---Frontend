@@ -49,6 +49,18 @@ const sceneGroupNodeSchema = z.object({
   kind: z.literal("group")
 });
 
+const safeModelUrlSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(512)
+  .refine(
+    (url) =>
+      (/^\/(?!\/)[^\s]*\.glb$/i.test(url) && !url.includes("..")) ||
+      /^https?:\/\/[^\s]+$/i.test(url),
+    "Model URL must be a relative .glb path or an http(s) URL."
+  );
+
 const sceneMeshNodeSchema = z.object({
   ...baseNodeShape,
   kind: z.literal("mesh"),
@@ -57,9 +69,22 @@ const sceneMeshNodeSchema = z.object({
   material: sceneMaterialSchema
 });
 
+const sceneAssetNodeSchema = z.object({
+  ...baseNodeShape,
+  kind: z.literal("asset"),
+  assetId: z.string().trim().min(1).max(120),
+  modelUrl: safeModelUrlSchema,
+  format: z.literal("glb"),
+  dimensions: z.string().trim().min(1).max(120),
+  source: z.string().trim().min(1).max(200),
+  license: z.string().trim().min(1).max(80),
+  attribution: z.string().trim().min(1).max(240)
+});
+
 export const sceneNodeSchema = z.discriminatedUnion("kind", [
   sceneGroupNodeSchema,
-  sceneMeshNodeSchema
+  sceneMeshNodeSchema,
+  sceneAssetNodeSchema
 ]);
 
 export const sceneDocumentSchema = z.object({
@@ -78,20 +103,15 @@ export type SceneValidationResult =
   { ok: true; document: SceneDocument } | { ok: false; error: string };
 
 function cloneNode(node: SceneNode): SceneNode {
-  return node.kind === "mesh"
-    ? {
-        ...node,
-        position: [...node.position],
-        rotation: [...node.rotation],
-        scale: [...node.scale],
-        material: { ...node.material }
-      }
-    : {
-        ...node,
-        position: [...node.position],
-        rotation: [...node.rotation],
-        scale: [...node.scale]
-      };
+  const base = {
+    position: [...node.position] as [number, number, number],
+    rotation: [...node.rotation] as [number, number, number],
+    scale: [...node.scale] as [number, number, number]
+  };
+  if (node.kind === "mesh") {
+    return { ...node, ...base, material: { ...node.material } };
+  }
+  return { ...node, ...base };
 }
 
 /** Creates a versioned, deep-cloned SceneDocument snapshot ready for storage or JSON export. */

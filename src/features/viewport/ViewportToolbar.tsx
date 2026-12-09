@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from "react";
-import { Copy, Magnet, Maximize2, Move, Plus, RotateCw } from "lucide-react";
+import { Copy, Magnet, Maximize2, Move, PackagePlus, Plus, RotateCw } from "lucide-react";
 import { Button } from "../../components/ui/Button";
 import { buildNodeMap, isEffectivelyLocked } from "../../lib/sceneGraph";
 import { PRIMITIVE_ORDER, PRIMITIVE_PRESETS } from "../../lib/transform";
@@ -23,11 +23,19 @@ function isEditableElement(target: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
 
+interface ViewportToolbarProps {
+  isAssetDrawerOpen?: boolean;
+  onToggleAssetDrawer?: () => void;
+}
+
 /**
  * Studio viewport tool strip for gizmo mode switching (W/E/R), snapping,
- * duplicating the selected object, and inserting new primitives.
+ * duplicating the selected object, and inserting new primitives or curated GLB assets.
  */
-export function ViewportToolbar() {
+export function ViewportToolbar({
+  isAssetDrawerOpen = false,
+  onToggleAssetDrawer
+}: ViewportToolbarProps) {
   const nodes = useSceneStore((state) => state.nodes);
   const selectedId = useSceneStore((state) => state.selectedId);
   const transformMode = useSceneStore((state) => state.transformMode);
@@ -134,6 +142,21 @@ export function ViewportToolbar() {
             </Button>
           );
         })}
+        {onToggleAssetDrawer && (
+          <>
+            <span className="mx-1 h-4 w-px bg-surface-700" aria-hidden="true" />
+            <Button
+              size="sm"
+              variant={isAssetDrawerOpen ? "primary" : "secondary"}
+              aria-expanded={isAssetDrawerOpen}
+              onClick={onToggleAssetDrawer}
+              title="Browse and insert curated GLB 3D assets"
+              icon={<PackagePlus className="h-3.5 w-3.5" />}
+            >
+              Assets
+            </Button>
+          </>
+        )}
       </div>
     </div>
   );

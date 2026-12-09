@@ -3,21 +3,26 @@ import { Link, useParams, useSearchParams } from "react-router";
 import {
   AlertTriangle,
   ArrowLeft,
+  CheckCircle2,
   Download,
+  Loader2,
   Redo2,
   RotateCcw,
   Save,
   Send,
   Settings,
+  ShieldCheck,
   Sliders,
   Sparkles,
   Undo2,
-  Upload
+  Upload,
+  X
 } from "lucide-react";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { TextInput } from "../components/ui/Field";
 import { EmptyState, LoadingState } from "../components/ui/StatePanel";
+import { AssetBrowserPanel } from "../features/assets/AssetBrowserPanel";
 import { SceneOutliner } from "../features/outliner/SceneOutliner";
 import { TransformInspector } from "../features/properties/TransformInspector";
 import type { ViewportProjection } from "../features/viewport/SceneContent";
@@ -25,6 +30,7 @@ import { ViewportToolbar } from "../features/viewport/ViewportToolbar";
 import { SAMPLE_PROJECTS, SAMPLE_PROMPT_SUGGESTIONS } from "../lib/sampleData";
 import { buildNodeMap, isEffectivelyLocked } from "../lib/sceneGraph";
 import { useSceneStore } from "../stores/useSceneStore";
+import type { CuratedAsset } from "../types/studio";
 
 const ViewportCanvas = lazy(() =>
   import("../features/viewport/ViewportCanvas").then((mod) => ({ default: mod.ViewportCanvas }))
@@ -38,12 +44,13 @@ type MobileTab = "viewport" | "outliner" | "properties" | "assistant";
  */
 export function EditorShellPage() {
   const { projectId } = useParams();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const matchedSample = SAMPLE_PROJECTS.find((p) => p.id === projectId);
   const projectTitle = searchParams.get("name") ?? matchedSample?.name ?? "Untitled Studio Scene";
   const starterMode = searchParams.get("starter") === "blank" ? "blank" : "sample-room";
   const initialPrompt = searchParams.get("prompt") ?? "";
+  const pendingAssetParam = searchParams.get("addAsset");
 
   const nodes = useSceneStore((state) => state.nodes);
   const selectedId = useSceneStore((state) => state.selectedId);
@@ -64,27 +71,80 @@ export function EditorShellPage() {
   const exportSceneJson = useSceneStore((state) => state.exportSceneJson);
   const resetScene = useSceneStore((state) => state.resetScene);
   const clearStorageError = useSceneStore((state) => state.clearStorageError);
+  const addAssetFromCatalog = useSceneStore((state) => state.addAssetFromCatalog);
+  const assetLoadStates = useSceneStore((state) => state.assetLoadStates);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [projection, setProjection] = useState<ViewportProjection>("perspective");
   const [mobileTab, setMobileTab] = useState<MobileTab>("viewport");
   const [confirmReset, setConfirmReset] = useState(false);
+  const [assetDrawerOpen, setAssetDrawerOpen] = useState(false);
+  const [recentlyInsertedAssetId, setRecentlyInsertedAssetId] = useState<string | null>(null);
+  const [sceneHydratedKey, setSceneHydratedKey] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
   const [promptInput, setPromptInput] = useState(initialPrompt);
   const [promptHistory, setPromptHistory] = useState<string[]>(
     initialPrompt ? [initialPrompt] : []
   );
+  const consumedAssetTokenRef = useRef<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     const targetSceneId = projectId ?? "default-studio";
+    const hydrationKey = `${targetSceneId}:${starterMode}:${projectTitle}`;
     initializeScene({
       sceneId: targetSceneId,
       sceneName: projectTitle,
       starterMode
     });
-    void loadRemoteScene(targetSceneId);
+    void loadRemoteScene(targetSceneId).finally(() => {
+      if (!cancelled) {
+        setSceneHydratedKey(hydrationKey);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [initializeScene, loadRemoteScene, projectId, projectTitle, starterMode]);
+
+  useEffect(() => {
+    const targetSceneId = projectId ?? "default-studio";
+    const hydrationKey = `${targetSceneId}:${starterMode}:${projectTitle}`;
+    if (!pendingAssetParam || sceneHydratedKey !== hydrationKey) {
+      return;
+    }
+
+    const token = `${hydrationKey}:${pendingAssetParam}`;
+    if (consumedAssetTokenRef.current === token) {
+      return;
+    }
+    consumedAssetTokenRef.current = token;
+
+    addAssetFromCatalog(pendingAssetParam);
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete("addAsset");
+        return next;
+      },
+      { replace: true }
+    );
+  }, [
+    addAssetFromCatalog,
+    pendingAssetParam,
+    projectId,
+    projectTitle,
+    sceneHydratedKey,
+    setSearchParams,
+    starterMode
+  ]);
+
+  useEffect(() => {
+    if (!recentlyInsertedAssetId) return;
+    const timer = window.setTimeout(() => setRecentlyInsertedAssetId(null), 1600);
+    return () => window.clearTimeout(timer);
+  }, [recentlyInsertedAssetId]);
 
   useEffect(() => {
     if (!isDirty) return;
@@ -161,6 +221,18 @@ export function EditorShellPage() {
     setPromptHistory((prev) => [trimmed, ...prev].slice(0, 4));
     setPromptInput("");
   }
+
+  function handleInsertCatalogAsset(asset: CuratedAsset) {
+    const createdId = addAssetFromCatalog(asset.id);
+    if (createdId) {
+      setRecentlyInsertedAssetId(asset.id);
+      setSaveFeedback(`Added ${asset.name}`);
+      setMobileTab("viewport");
+    }
+  }
+
+  const selectedAssetLoadState =
+    selectedNode?.kind === "asset" ? assetLoadStates[selectedNode.id] : undefined;
 
   return (
     <div className="flex flex-1 flex-col bg-surface-950">
@@ -393,7 +465,41 @@ export function EditorShellPage() {
 
         {/* Center 3D Viewport + Bottom AI Assistant */}
         <div className="flex min-w-0 flex-col">
-          <ViewportToolbar />
+          <ViewportToolbar
+            isAssetDrawerOpen={assetDrawerOpen}
+            onToggleAssetDrawer={() => setAssetDrawerOpen((prev) => !prev)}
+          />
+
+          {assetDrawerOpen && (
+            <section
+              aria-label="In-editor 3D asset browser"
+              className="max-h-80 overflow-y-auto border-b border-surface-700 bg-surface-900/95 p-4"
+            >
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-xs font-semibold tracking-wider text-ink-primary uppercase">
+                    Curated 3D Asset Library (GLB)
+                  </h2>
+                  <Badge variant="success">CC0-1.0</Badge>
+                </div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label="Close asset drawer"
+                  onClick={() => setAssetDrawerOpen(false)}
+                  icon={<X className="h-3.5 w-3.5" />}
+                >
+                  Close
+                </Button>
+              </div>
+              <AssetBrowserPanel
+                compact
+                onInsertAsset={handleInsertCatalogAsset}
+                recentlyInsertedId={recentlyInsertedAssetId}
+                actionLabel="Insert into Scene"
+              />
+            </section>
+          )}
 
           <section
             aria-label="3D Viewport"
@@ -505,7 +611,11 @@ export function EditorShellPage() {
                       {selectedNode.name}
                     </span>
                     <Badge variant="accent">
-                      {selectedNode.kind === "mesh" ? selectedNode.primitive : "group"}
+                      {selectedNode.kind === "mesh"
+                        ? selectedNode.primitive
+                        : selectedNode.kind === "asset"
+                          ? "GLB Asset"
+                          : "group"}
                     </Badge>
                   </div>
                   <div className="mt-2 flex flex-wrap gap-1.5">
@@ -516,12 +626,64 @@ export function EditorShellPage() {
                       {selectedNode.locked ? "Locked" : "Unlocked"}
                     </Badge>
                   </div>
-                  {selectedNode.kind === "mesh" && (
+                  {(selectedNode.kind === "mesh" || selectedNode.kind === "asset") && (
                     <p className="mt-2 text-[11px] text-ink-muted">
                       Dimensions: {selectedNode.dimensions}
                     </p>
                   )}
                 </div>
+
+                {selectedNode.kind === "asset" && (
+                  <div className="space-y-2 rounded-lg border border-surface-700 bg-surface-950 p-3 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-ink-secondary">GLB Stream Status</span>
+                      {selectedAssetLoadState?.status === "error" ? (
+                        <Badge variant="danger">Load Failed</Badge>
+                      ) : selectedAssetLoadState?.status === "loaded" ? (
+                        <Badge variant="success">Loaded</Badge>
+                      ) : (
+                        <Badge variant="warning">Loading...</Badge>
+                      )}
+                    </div>
+
+                    {selectedAssetLoadState?.status === "error" ? (
+                      <div
+                        role="alert"
+                        className="flex items-start gap-2 rounded-md border border-status-danger/40 bg-status-danger/10 p-2 text-[11px] text-status-danger"
+                      >
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          Failed to load {selectedNode.modelUrl}:{" "}
+                          {selectedAssetLoadState.error ?? "Unknown error"}
+                        </span>
+                      </div>
+                    ) : selectedAssetLoadState?.status === "loaded" ? (
+                      <div className="flex items-center gap-1.5 text-[11px] text-status-success">
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                        <span>Binary glTF mesh stream active in viewport.</span>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                        <span>Fetching {selectedNode.modelUrl}...</span>
+                      </div>
+                    )}
+
+                    <div className="space-y-1 border-t border-surface-800 pt-2 text-[11px] text-ink-muted">
+                      <div>
+                        <span className="text-ink-secondary">Source:</span> {selectedNode.source}
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <ShieldCheck className="h-3 w-3 text-status-success" />
+                        <span className="text-ink-secondary">License:</span> {selectedNode.license}
+                      </div>
+                      <div>
+                        <span className="text-ink-secondary">Attribution:</span>{" "}
+                        {selectedNode.attribution}
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 <TransformInspector
                   node={selectedNode}

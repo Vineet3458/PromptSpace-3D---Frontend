@@ -15,10 +15,18 @@ import {
   type SceneDocument
 } from "../lib/sceneSchema";
 import { createStarterSceneNodes } from "../lib/starterScene";
+import { findCuratedAssetById } from "../lib/assetCatalog";
 import { PRIMITIVE_PRESETS, sanitizeTransformPatch } from "../lib/transform";
 import type { PrimitiveKind, SceneNode, TransformMode, Vec3 } from "../types/scene";
 
 export type StarterSceneMode = "blank" | "sample-room";
+
+export type AssetLoadStatus = "loading" | "loaded" | "error";
+
+export interface AssetLoadState {
+  status: AssetLoadStatus;
+  error?: string;
+}
 
 interface InitializeSceneInput {
   sceneId: string;
@@ -46,6 +54,7 @@ interface SceneStoreState {
   lastSavedAt: string | null;
   storageError: string | null;
   recoveryCandidate: SceneDocument | null;
+  assetLoadStates: Record<string, AssetLoadState>;
 
   initializeScene: (input: InitializeSceneInput) => void;
   loadRemoteScene: (projectId: string) => Promise<void>;
@@ -57,6 +66,8 @@ interface SceneStoreState {
   toggleLock: (id: string) => void;
   updateNodeTransform: (id: string, patch: TransformPatch) => boolean;
   addPrimitive: (primitive: PrimitiveKind) => string;
+  addAssetFromCatalog: (assetId: string) => string | null;
+  setAssetLoadState: (nodeId: string, state: AssetLoadState) => void;
   duplicateNode: (id: string) => string | null;
   deleteNode: (id: string) => boolean;
 
@@ -116,6 +127,7 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
   lastSavedAt: null,
   storageError: null,
   recoveryCandidate: null,
+  assetLoadStates: {},
 
   initializeScene: ({ sceneId, sceneName, starterMode }) => {
     const loaded = loadLocalScene(sceneId);
@@ -154,7 +166,8 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
         loaded.status === "corrupted"
           ? `Saved scene data could not be loaded (${loaded.error}). Loaded starter scene instead.`
           : null,
-      recoveryCandidate: draft
+      recoveryCandidate: draft,
+      assetLoadStates: {}
     });
   },
 
@@ -314,6 +327,63 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     return id;
   },
 
+  addAssetFromCatalog: (assetId) => {
+    const asset = findCuratedAssetById(assetId);
+    if (!asset) return null;
+
+    const { nodes, assetLoadStates } = get();
+    const id = nextNodeId(asset.id);
+    const name = nextUniqueName(asset.name, nodes);
+    const assetCount = nodes.filter((n) => n.kind === "asset").length;
+    const stepX = ((assetCount % 4) - 1.5) * 1.15;
+    const stepZ = Math.floor(assetCount / 4) * 1.15 - 0.35;
+
+    const newNode: SceneNode = {
+      id,
+      name,
+      kind: "asset",
+      parentId: null,
+      visible: true,
+      locked: false,
+      position: [Number(stepX.toFixed(2)), 0, Number(stepZ.toFixed(2))],
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+      assetId: asset.id,
+      modelUrl: asset.modelUrl,
+      format: asset.format,
+      dimensions: asset.dimensions,
+      source: asset.source,
+      license: asset.license,
+      attribution: asset.attribution
+    };
+
+    set({
+      nodes: [...nodes, newNode],
+      selectedId: id,
+      isDirty: true,
+      assetLoadStates: {
+        ...assetLoadStates,
+        [id]: { status: "loading" }
+      }
+    });
+    return id;
+  },
+
+  setAssetLoadState: (nodeId, nextState) => {
+    set((state) => {
+      const prev = state.assetLoadStates[nodeId];
+      if (prev?.status === nextState.status && prev?.error === nextState.error) {
+        return state;
+      }
+      return {
+        assetLoadStates: {
+          ...state.assetLoadStates,
+          [nodeId]: nextState
+        }
+      };
+    });
+  },
+
   duplicateNode: (id) => {
     const { nodes } = get();
     const nodeMap = buildNodeMap(nodes);
@@ -322,22 +392,36 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       return null;
     }
 
-    if (source.kind === "mesh") {
-      const duplicateId = nextNodeId(`primitive-${source.primitive}`);
-      const duplicate: SceneNode = {
-        ...source,
-        id: duplicateId,
-        name: nextUniqueName(`${source.name} Copy`, nodes),
-        locked: false,
-        position: [
-          Number((source.position[0] + 0.6).toFixed(3)),
-          source.position[1],
-          Number((source.position[2] + 0.6).toFixed(3))
-        ],
-        rotation: [...source.rotation],
-        scale: [...source.scale],
-        material: { ...source.material }
-      };
+    if (source.kind === "mesh" || source.kind === "asset") {
+      const duplicateId = nextNodeId(
+        source.kind === "mesh" ? `primitive-${source.primitive}` : source.assetId
+      );
+      const offsetPosition: Vec3 = [
+        Number((source.position[0] + 0.6).toFixed(3)),
+        source.position[1],
+        Number((source.position[2] + 0.6).toFixed(3))
+      ];
+      const duplicate: SceneNode =
+        source.kind === "mesh"
+          ? {
+              ...source,
+              id: duplicateId,
+              name: nextUniqueName(`${source.name} Copy`, nodes),
+              locked: false,
+              position: offsetPosition,
+              rotation: [...source.rotation],
+              scale: [...source.scale],
+              material: { ...source.material }
+            }
+          : {
+              ...source,
+              id: duplicateId,
+              name: nextUniqueName(`${source.name} Copy`, nodes),
+              locked: false,
+              position: offsetPosition,
+              rotation: [...source.rotation],
+              scale: [...source.scale]
+            };
 
       set({
         nodes: [...nodes, duplicate],
@@ -394,15 +478,29 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
         scale: [...item.scale] as Vec3
       };
 
-      return item.kind === "mesh"
-        ? {
-            ...baseClone,
-            kind: "mesh",
-            primitive: item.primitive,
-            dimensions: item.dimensions,
-            material: { ...item.material }
-          }
-        : { ...baseClone, kind: "group" };
+      if (item.kind === "mesh") {
+        return {
+          ...baseClone,
+          kind: "mesh",
+          primitive: item.primitive,
+          dimensions: item.dimensions,
+          material: { ...item.material }
+        };
+      }
+      if (item.kind === "asset") {
+        return {
+          ...baseClone,
+          kind: "asset",
+          assetId: item.assetId,
+          modelUrl: item.modelUrl,
+          format: item.format,
+          dimensions: item.dimensions,
+          source: item.source,
+          license: item.license,
+          attribution: item.attribution
+        };
+      }
+      return { ...baseClone, kind: "group" };
     });
 
     const newRootId = idMap.get(source.id) ?? null;
@@ -424,11 +522,15 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     const idsToRemove = collectDescendantIds(id, nodes);
     const nextNodes = nodes.filter((node) => !idsToRemove.has(node.id));
     const nextSelectedId = selectedId && idsToRemove.has(selectedId) ? null : selectedId;
+    const nextAssetLoadStates = Object.fromEntries(
+      Object.entries(get().assetLoadStates).filter(([nodeId]) => !idsToRemove.has(nodeId))
+    );
 
     set({
       nodes: nextNodes,
       selectedId: nextSelectedId,
-      isDirty: true
+      isDirty: true,
+      assetLoadStates: nextAssetLoadStates
     });
     return true;
   },
@@ -598,7 +700,8 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       transformMode: "translate",
       isDirty: lastSavedAt !== null,
       storageError: null,
-      recoveryCandidate: null
+      recoveryCandidate: null,
+      assetLoadStates: {}
     });
   },
 

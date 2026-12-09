@@ -270,4 +270,33 @@ describe("useSceneStore & sceneGraph", () => {
       "Recovered Cube"
     );
   });
+
+  it("inserts curated GLB assets, duplicates them, tracks load status, and rejects unknown IDs", () => {
+    const store = useSceneStore.getState();
+    expect(store.addAssetFromCatalog("non-existent-asset")).toBeNull();
+
+    const assetNodeId = store.addAssetFromCatalog("asset-studio-desk");
+    expect(assetNodeId).toBeTruthy();
+
+    const afterAdd = useSceneStore.getState();
+    expect(afterAdd.selectedId).toBe(assetNodeId);
+    expect(afterAdd.assetLoadStates[assetNodeId!]?.status).toBe("loading");
+
+    const inserted = afterAdd.nodes.find((n) => n.id === assetNodeId);
+    expect(inserted?.kind).toBe("asset");
+    if (inserted?.kind === "asset") {
+      expect(inserted.modelUrl).toBe("/assets/models/studio-desk.glb");
+      expect(inserted.license).toBe("CC0-1.0");
+      expect(inserted.position[1]).toBe(0);
+    }
+
+    store.setAssetLoadState(assetNodeId!, { status: "loaded" });
+    expect(useSceneStore.getState().assetLoadStates[assetNodeId!]?.status).toBe("loaded");
+
+    const copyId = store.duplicateNode(assetNodeId!);
+    expect(copyId).toBeTruthy();
+    const copied = useSceneStore.getState().nodes.find((n) => n.id === copyId);
+    expect(copied?.kind).toBe("asset");
+    expect(copied?.name).toBe("Modular Studio Desk Copy");
+  });
 });

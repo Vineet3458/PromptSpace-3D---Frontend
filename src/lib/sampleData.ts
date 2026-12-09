@@ -1,4 +1,5 @@
-import type { SampleAsset, SampleProject } from "../types/studio";
+import { CURATED_ASSETS } from "./assetCatalog";
+import type { CuratedAsset, SampleProject } from "../types/studio";
 
 export const SAMPLE_PROJECTS: SampleProject[] = [
   {
@@ -31,62 +32,7 @@ export const SAMPLE_PROJECTS: SampleProject[] = [
   }
 ];
 
-export const SAMPLE_ASSETS: SampleAsset[] = [
-  {
-    id: "asset-procedural-desk",
-    name: "Modular Studio Desk",
-    category: "Furniture",
-    sourceLabel: "Procedural Baseline",
-    license: "Procedural",
-    polyHint: "Low poly",
-    isSample: true
-  },
-  {
-    id: "asset-wall-segment",
-    name: "Architectural Wall Panel",
-    category: "Architecture",
-    sourceLabel: "Procedural Baseline",
-    license: "Procedural",
-    polyHint: "12 tris",
-    isSample: true
-  },
-  {
-    id: "asset-floor-lamp",
-    name: "Minimal Floor Lamp",
-    category: "Lighting",
-    sourceLabel: "CC0 Starter Catalogue (Preview)",
-    license: "CC0",
-    polyHint: "~1.2k tris",
-    isSample: true
-  },
-  {
-    id: "asset-bookshelf",
-    name: "Timber Bookshelf",
-    category: "Furniture",
-    sourceLabel: "CC0 Starter Catalogue (Preview)",
-    license: "CC0",
-    polyHint: "~940 tris",
-    isSample: true
-  },
-  {
-    id: "asset-potted-fern",
-    name: "Indoor Potted Plant",
-    category: "Nature",
-    sourceLabel: "CC0 Starter Catalogue (Preview)",
-    license: "CC0",
-    polyHint: "~1.8k tris",
-    isSample: true
-  },
-  {
-    id: "asset-monitor-rig",
-    name: "Dual Ultrawide Monitor",
-    category: "Props",
-    sourceLabel: "CC0 Starter Catalogue (Preview)",
-    license: "CC0",
-    polyHint: "~680 tris",
-    isSample: true
-  }
-];
+export const SAMPLE_ASSETS: CuratedAsset[] = CURATED_ASSETS;
 
 export const SAMPLE_PROMPT_SUGGESTIONS: string[] = [
   "Create a cozy study room with a wooden desk, bookshelf, and warm lamp",

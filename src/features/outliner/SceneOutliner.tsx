@@ -1,5 +1,16 @@
 import { useMemo, useState } from "react";
-import { Box, Eye, EyeOff, Folder, Lock, Pencil, Search, Trash2, Unlock } from "lucide-react";
+import {
+  Box,
+  Eye,
+  EyeOff,
+  Folder,
+  Lock,
+  Package,
+  Pencil,
+  Search,
+  Trash2,
+  Unlock
+} from "lucide-react";
 import { Badge } from "../../components/ui/Badge";
 import { TextInput } from "../../components/ui/Field";
 import { EmptyState } from "../../components/ui/StatePanel";
@@ -87,7 +98,7 @@ export function SceneOutliner({ className = "" }: SceneOutlinerProps) {
             title={nodes.length === 0 ? "Empty scene tree" : "No objects found"}
             description={
               nodes.length === 0
-                ? "All scene objects were deleted or the project started blank. Object insertion arrives in Step 4."
+                ? "All scene objects were deleted or the project started blank. Use the toolbar to insert primitives or GLB assets."
                 : "Try clearing the hierarchy filter."
             }
           />
@@ -134,6 +145,8 @@ export function SceneOutliner({ className = "" }: SceneOutlinerProps) {
                       >
                         {node.kind === "group" ? (
                           <Folder className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                        ) : node.kind === "asset" ? (
+                          <Package className="h-3.5 w-3.5 shrink-0 text-sky-400" />
                         ) : (
                           <Box className="h-3.5 w-3.5 shrink-0 text-accent-400" />
                         )}

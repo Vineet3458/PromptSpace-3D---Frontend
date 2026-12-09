@@ -12,12 +12,19 @@ export interface SampleProject {
 
 export type AssetCategory = "Furniture" | "Architecture" | "Lighting" | "Props" | "Nature";
 
-export interface SampleAsset {
+export interface CuratedAsset {
   id: string;
   name: string;
   category: AssetCategory;
-  sourceLabel: string;
-  license: "CC0" | "Procedural";
+  description: string;
+  format: "glb";
+  modelUrl: string;
+  dimensions: string;
   polyHint: string;
-  isSample: true;
+  source: string;
+  license: "CC0-1.0";
+  attribution: string;
+  accentColor: string;
 }
+
+export type SampleAsset = CuratedAsset;

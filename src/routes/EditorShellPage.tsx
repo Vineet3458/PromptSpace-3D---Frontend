@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef, useState, type ChangeEvent } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import {
   AlertTriangle,
@@ -24,10 +24,12 @@ import { AssetBrowserPanel } from "../features/assets/AssetBrowserPanel";
 import { SceneOutliner } from "../features/outliner/SceneOutliner";
 import { MaterialInspector } from "../features/properties/MaterialInspector";
 import { SceneSettingsInspector } from "../features/properties/SceneSettingsInspector";
+import { SpatialValidationPanel } from "../features/properties/SpatialValidationPanel";
 import { TransformInspector } from "../features/properties/TransformInspector";
 import { ViewportToolbar } from "../features/viewport/ViewportToolbar";
 import { SAMPLE_PROJECTS } from "../lib/sampleData";
 import { buildNodeMap, isEffectivelyLocked } from "../lib/sceneGraph";
+import { validateSceneSpatial } from "../lib/spatialValidation";
 import { useSceneStore } from "../stores/useSceneStore";
 import type { CuratedAsset } from "../types/studio";
 
@@ -36,7 +38,7 @@ const ViewportCanvas = lazy(() =>
 );
 
 type MobileTab = "viewport" | "outliner" | "properties" | "assistant";
-type InspectorTab = "object" | "scene";
+type InspectorTab = "object" | "scene" | "spatial";
 
 /**
  * Desktop-first dark 3D editor shell with live React Three Fiber viewport,
@@ -162,6 +164,8 @@ export function EditorShellPage() {
   const selectedEffectivelyLocked = selectedNode
     ? isEffectivelyLocked(selectedNode.id, buildNodeMap(nodes))
     : false;
+  const spatialReport = useMemo(() => validateSceneSpatial(nodes), [nodes]);
+  const spatialIssueTotal = spatialReport.errorCount + spatialReport.warningCount;
 
   async function handleSaveScene() {
     const result = await saveScene();
@@ -556,12 +560,36 @@ export function EditorShellPage() {
               >
                 Scene
               </button>
+              <button
+                type="button"
+                onClick={() => setInspectorTab("spatial")}
+                className={`inline-flex cursor-pointer items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
+                  inspectorTab === "spatial"
+                    ? "bg-surface-800 text-accent-400"
+                    : "text-ink-secondary hover:text-ink-primary"
+                }`}
+              >
+                <span>Spatial</span>
+                {spatialIssueTotal > 0 && (
+                  <span
+                    className={`rounded-full px-1.5 text-[10px] font-semibold ${
+                      spatialReport.errorCount > 0
+                        ? "bg-status-danger/20 text-status-danger"
+                        : "bg-status-warning/20 text-status-warning"
+                    }`}
+                  >
+                    {spatialIssueTotal}
+                  </span>
+                )}
+              </button>
             </div>
           </div>
 
           <div className="flex-1 space-y-4 overflow-y-auto p-3.5">
             {inspectorTab === "scene" ? (
               <SceneSettingsInspector />
+            ) : inspectorTab === "spatial" ? (
+              <SpatialValidationPanel />
             ) : !selectedNode ? (
               <EmptyState
                 title="No object selected"

@@ -1,7 +1,11 @@
+import type { ProjectVersionSummaryDto } from "../types/api";
 import { validateSceneDocument, type SceneDocument } from "./sceneSchema";
 
 const PROJECTS_STORAGE_KEY = "promptspace3d:projects:v1";
 const RECOVERY_STORAGE_KEY = "promptspace3d:recovery:v1";
+const VERSIONS_STORAGE_PREFIX = "promptspace3d:versions:v1:";
+export const MAX_LOCAL_VERSIONS = 15;
+const MAX_LOCAL_VERSION_PAYLOAD_CHARS = 512_000;
 
 export type LocalLoadResult =
   | { status: "found"; document: SceneDocument }
@@ -166,4 +170,119 @@ export function clearRecoverySnapshot(sceneId: string): void {
   } catch {
     // Ignore cleanup errors
   }
+}
+
+interface StoredLocalVersionEntry {
+  versionId: string;
+  projectId: string;
+  label: string;
+  kind: "manual" | "auto";
+  objectCount: number;
+  schemaVersion: number;
+  createdAt: string;
+  document: SceneDocument;
+}
+
+function readLocalVersionsRaw(sceneId: string): StoredLocalVersionEntry[] {
+  const storage = getSafeStorage();
+  if (!storage) return [];
+  const raw = storage.getItem(`${VERSIONS_STORAGE_PREFIX}${sceneId}`);
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as StoredLocalVersionEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalVersionsRaw(sceneId: string, entries: StoredLocalVersionEntry[]): boolean {
+  const storage = getSafeStorage();
+  if (!storage) return false;
+  const trimmed = entries.slice(0, MAX_LOCAL_VERSIONS);
+  const serialized = JSON.stringify(trimmed);
+  if (serialized.length > MAX_LOCAL_VERSION_PAYLOAD_CHARS && trimmed.length > 1) {
+    // Prune older snapshots if payload size approaches quota
+    return writeLocalVersionsRaw(sceneId, trimmed.slice(0, trimmed.length - 1));
+  }
+  try {
+    storage.setItem(`${VERSIONS_STORAGE_PREFIX}${sceneId}`, serialized);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function toLocalSummary(entry: StoredLocalVersionEntry): ProjectVersionSummaryDto {
+  return {
+    versionId: entry.versionId,
+    projectId: entry.projectId,
+    label: entry.label,
+    kind: entry.kind,
+    objectCount: entry.objectCount,
+    schemaVersion: entry.schemaVersion,
+    createdAt: entry.createdAt,
+    source: "local"
+  };
+}
+
+export function listLocalVersions(sceneId: string): ProjectVersionSummaryDto[] {
+  return readLocalVersionsRaw(sceneId).map(toLocalSummary);
+}
+
+export function saveLocalVersion(
+  sceneId: string,
+  label: string,
+  kind: "manual" | "auto",
+  doc: SceneDocument
+): ProjectVersionSummaryDto | null {
+  const entry: StoredLocalVersionEntry = {
+    versionId: `lver-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+    projectId: sceneId,
+    label: label.trim().slice(0, 120) || "Untitled Snapshot",
+    kind,
+    objectCount: doc.nodes.length,
+    schemaVersion: doc.schemaVersion,
+    createdAt: new Date().toISOString(),
+    document: doc
+  };
+
+  const next = [entry, ...readLocalVersionsRaw(sceneId)];
+  if (!writeLocalVersionsRaw(sceneId, next)) {
+    return null;
+  }
+  return toLocalSummary(entry);
+}
+
+export function restoreLocalVersionNonDestructive(
+  sceneId: string,
+  versionId: string,
+  currentDoc: SceneDocument
+): {
+  restoredDocument: SceneDocument;
+  backupSummary: ProjectVersionSummaryDto | null;
+  versions: ProjectVersionSummaryDto[];
+} | null {
+  const entries = readLocalVersionsRaw(sceneId);
+  const target = entries.find((item) => item.versionId === versionId);
+  if (!target) return null;
+
+  const validated = validateSceneDocument(target.document);
+  if (!validated.ok) return null;
+
+  const backupSummary = saveLocalVersion(
+    sceneId,
+    `Auto-backup before restoring "${target.label}"`,
+    "auto",
+    currentDoc
+  );
+
+  return {
+    restoredDocument: {
+      ...validated.document,
+      updatedAt: new Date().toISOString()
+    },
+    backupSummary,
+    versions: listLocalVersions(sceneId)
+  };
 }

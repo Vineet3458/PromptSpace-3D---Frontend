@@ -384,4 +384,66 @@ describe("useSceneStore & sceneGraph", () => {
     expect(afterUndo.environment.backgroundColor).toBe("#090b10");
     expect(afterUndo.aiHistory[0]?.reverted).toBe(true);
   });
+
+  it("supports multi-step undo/redo across editor commands and enforces history limit", () => {
+    const store = useSceneStore.getState();
+    const initialCount = store.nodes.length;
+
+    const sphereId = store.addPrimitive("sphere");
+    expect(useSceneStore.getState().nodes).toHaveLength(initialCount + 1);
+
+    expect(store.renameNode(sphereId, "Hero Sphere")).toBe(true);
+    expect(store.applyMaterialPreset(sphereId, "anodized-brass")).toBe(true);
+
+    // Undo material -> undo rename -> undo addPrimitive
+    expect(useSceneStore.getState().undo()).toBe(true);
+    const afterUndoMat = useSceneStore.getState().nodes.find((n) => n.id === sphereId);
+    expect(afterUndoMat?.kind === "mesh" && afterUndoMat.material.label).not.toBe("Anodized Brass");
+
+    expect(useSceneStore.getState().undo()).toBe(true);
+    expect(useSceneStore.getState().nodes.find((n) => n.id === sphereId)?.name).toBe("Sphere");
+
+    expect(useSceneStore.getState().undo()).toBe(true);
+    expect(useSceneStore.getState().nodes).toHaveLength(initialCount);
+
+    // Redo forward
+    expect(useSceneStore.getState().redo()).toBe(true);
+    expect(useSceneStore.getState().nodes).toHaveLength(initialCount + 1);
+    expect(useSceneStore.getState().redo()).toBe(true);
+    expect(useSceneStore.getState().nodes.find((n) => n.id === sphereId)?.name).toBe("Hero Sphere");
+
+    // Verify history depth cap (40)
+    for (let i = 0; i < 48; i += 1) {
+      useSceneStore.getState().addPrimitive("cone");
+    }
+    expect(useSceneStore.getState().historyPast.length).toBeLessThanOrEqual(40);
+  });
+
+  it("saves named versions and restores previous checkpoints non-destructively in offline/local mode", async () => {
+    const store = useSceneStore.getState();
+    const initialCount = store.nodes.length;
+
+    const cp1 = await store.createVersionCheckpoint("Baseline Studio", "manual");
+    expect(cp1.ok).toBe(true);
+    if (!cp1.ok) return;
+
+    const lampId = store.addAssetFromCatalog("asset-floor-lamp");
+    expect(lampId).toBeTruthy();
+    expect(useSceneStore.getState().nodes).toHaveLength(initialCount + 1);
+
+    // Restoring Baseline Studio must preserve the lamp state in an auto-backup version!
+    const restored = await useSceneStore.getState().restoreSceneVersion(cp1.version.versionId);
+    expect(restored.ok).toBe(true);
+    expect(useSceneStore.getState().nodes).toHaveLength(initialCount);
+
+    const versions = useSceneStore.getState().versions;
+    expect(versions.length).toBeGreaterThanOrEqual(2);
+    expect(versions.some((v) => v.kind === "auto" && v.objectCount === initialCount + 1)).toBe(
+      true
+    );
+
+    // And the restore itself is undoable via Undo stack
+    expect(useSceneStore.getState().undo()).toBe(true);
+    expect(useSceneStore.getState().nodes).toHaveLength(initialCount + 1);
+  });
 });

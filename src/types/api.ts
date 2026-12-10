@@ -81,3 +81,20 @@ export interface UpdateProjectRequest {
   description?: string;
   scene?: ApiScenePayload;
 }
+
+export interface ProjectVersionSummaryDto {
+  versionId: string;
+  projectId: string;
+  label: string;
+  kind: "manual" | "auto";
+  objectCount: number;
+  schemaVersion: number;
+  createdAt: string;
+  source?: "backend" | "local";
+}
+
+export interface RestoreProjectVersionResponse {
+  project: ProjectDetailDto;
+  backupVersion: ProjectVersionSummaryDto;
+  restoredFromVersionId: string;
+}

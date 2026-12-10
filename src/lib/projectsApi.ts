@@ -4,6 +4,8 @@ import type {
   CreateProjectRequest,
   ProjectDetailDto,
   ProjectSummaryDto,
+  ProjectVersionSummaryDto,
+  RestoreProjectVersionResponse,
   UpdateProjectRequest
 } from "../types/api";
 import type { ProjectCategory } from "../types/studio";
@@ -72,4 +74,35 @@ export async function upsertProject(
     }
     throw error;
   }
+}
+
+export async function listProjectVersions(projectId: string): Promise<ProjectVersionSummaryDto[]> {
+  const data = await requestJson<{ versions: ProjectVersionSummaryDto[] }>(
+    `/api/projects/${encodeURIComponent(projectId)}/versions`
+  );
+  return data.versions.map((v) => ({ ...v, source: "backend" }));
+}
+
+export async function createProjectVersion(
+  projectId: string,
+  input: { label: string; kind?: "manual" | "auto"; scene?: ApiScenePayload }
+): Promise<ProjectVersionSummaryDto> {
+  const data = await requestJson<{ version: ProjectVersionSummaryDto }>(
+    `/api/projects/${encodeURIComponent(projectId)}/versions`,
+    {
+      method: "POST",
+      body: JSON.stringify(input)
+    }
+  );
+  return { ...data.version, source: "backend" };
+}
+
+export async function restoreProjectVersion(
+  projectId: string,
+  versionId: string
+): Promise<RestoreProjectVersionResponse> {
+  return requestJson<RestoreProjectVersionResponse>(
+    `/api/projects/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(versionId)}/restore`,
+    { method: "POST" }
+  );
 }

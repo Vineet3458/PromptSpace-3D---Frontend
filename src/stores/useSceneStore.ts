@@ -1,12 +1,28 @@
 import { create } from "zustand";
 import {
   clearRecoverySnapshot,
+  listLocalVersions,
   loadLocalScene,
   loadRecoverySnapshot,
+  restoreLocalVersionNonDestructive,
   saveLocalScene,
+  saveLocalVersion,
   saveRecoverySnapshot
 } from "../lib/localPersistence";
-import { ApiClientError, getProject, upsertProject } from "../lib/projectsApi";
+import {
+  ApiClientError,
+  createProjectVersion,
+  getProject,
+  listProjectVersions,
+  restoreProjectVersion,
+  upsertProject
+} from "../lib/projectsApi";
+import {
+  MAX_HISTORY_DEPTH,
+  appendHistoryEntry,
+  captureSceneHistorySnapshot,
+  type SceneHistoryEntry
+} from "../lib/sceneHistory";
 import { buildNodeMap, collectDescendantIds, isEffectivelyLocked } from "../lib/sceneGraph";
 import {
   parseSceneJsonText,
@@ -18,6 +34,7 @@ import { createStarterSceneNodes } from "../lib/starterScene";
 import { findCuratedAssetById } from "../lib/assetCatalog";
 import { executeScenePlanActions, type AiAppliedRecord } from "../lib/aiPlanExecutor";
 import { PRIMITIVE_PRESETS, sanitizeTransformPatch } from "../lib/transform";
+import type { ProjectVersionSummaryDto } from "../types/api";
 import type { ScenePlanResponseDto } from "../types/ai";
 import type { Generated3dAssetDto } from "../types/jobs";
 import {
@@ -93,6 +110,12 @@ interface SceneStoreState {
   camera: SceneCameraSettings;
   cameraSyncNonce: number;
   aiHistory: AiAppliedRecord[];
+  historyPast: SceneHistoryEntry[];
+  historyFuture: SceneHistoryEntry[];
+  versions: ProjectVersionSummaryDto[];
+  isLoadingVersions: boolean;
+  isSavingVersion: boolean;
+  versionError: string | null;
 
   initializeScene: (input: InitializeSceneInput) => void;
   loadRemoteScene: (projectId: string) => Promise<void>;
@@ -130,6 +153,16 @@ interface SceneStoreState {
     planResponse: ScenePlanResponseDto
   ) => { ok: true; record: AiAppliedRecord } | { ok: false; error: string };
   revertAiPlan: (planId?: string) => boolean;
+  undo: () => boolean;
+  redo: () => boolean;
+  loadVersions: () => Promise<void>;
+  createVersionCheckpoint: (
+    label: string,
+    kind?: "manual" | "auto"
+  ) => Promise<{ ok: true; version: ProjectVersionSummaryDto } | { ok: false; error: string }>;
+  restoreSceneVersion: (
+    versionId: string
+  ) => Promise<{ ok: true; backupLabel?: string } | { ok: false; error: string }>;
 
   saveToLocal: () => { ok: true } | { ok: false; error: string };
   saveScene: () => Promise<
@@ -205,6 +238,21 @@ function createPlacedAssetNode(
   };
 }
 
+function buildHistoryPatch(
+  state: SceneStoreState,
+  label: string,
+  coalesceKey?: string
+): { historyPast: SceneHistoryEntry[]; historyFuture: SceneHistoryEntry[] } {
+  return {
+    historyPast: appendHistoryEntry(state.historyPast, {
+      label,
+      coalesceKey,
+      snapshot: captureSceneHistorySnapshot(state)
+    }),
+    historyFuture: []
+  };
+}
+
 const initialNodes = createStarterSceneNodes("sample-room");
 
 /**
@@ -232,10 +280,17 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
   camera: cloneSceneCamera(DEFAULT_SCENE_CAMERA),
   cameraSyncNonce: 0,
   aiHistory: [],
+  historyPast: [],
+  historyFuture: [],
+  versions: [],
+  isLoadingVersions: false,
+  isSavingVersion: false,
+  versionError: null,
 
   initializeScene: ({ sceneId, sceneName, starterMode }) => {
     const loaded = loadLocalScene(sceneId);
     const draft = loadRecoverySnapshot(sceneId);
+    const localVersions = listLocalVersions(sceneId);
 
     if (loaded.status === "found") {
       const hasNewerDraft = draft !== null && draft.updatedAt > loaded.document.updatedAt;
@@ -255,7 +310,11 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
         lastSavedAt: loaded.document.updatedAt,
         storageError: null,
         recoveryCandidate: hasNewerDraft ? draft : null,
-        aiHistory: []
+        aiHistory: [],
+        historyPast: [],
+        historyFuture: [],
+        versions: localVersions,
+        versionError: null
       }));
       return;
     }
@@ -281,7 +340,11 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
           : null,
       recoveryCandidate: draft,
       assetLoadStates: {},
-      aiHistory: []
+      aiHistory: [],
+      historyPast: [],
+      historyFuture: [],
+      versions: localVersions,
+      versionError: null
     }));
   },
 
@@ -365,13 +428,15 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     const trimmed = nextName.trim();
     if (!trimmed) return false;
 
-    const { nodes } = get();
+    const state = get();
+    const { nodes } = state;
     const nodeMap = buildNodeMap(nodes);
     if (!nodeMap.has(id) || isEffectivelyLocked(id, nodeMap)) {
       return false;
     }
 
     set({
+      ...buildHistoryPatch(state, `Rename to ${trimmed}`),
       nodes: nodes.map((node) => (node.id === id ? { ...node, name: trimmed } : node)),
       isDirty: true
     });
@@ -380,6 +445,7 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
 
   toggleVisibility: (id) => {
     set((state) => ({
+      ...buildHistoryPatch(state, "Toggle visibility"),
       nodes: state.nodes.map((node) =>
         node.id === id ? { ...node, visible: !node.visible } : node
       ),
@@ -389,13 +455,15 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
 
   toggleLock: (id) => {
     set((state) => ({
+      ...buildHistoryPatch(state, "Toggle lock"),
       nodes: state.nodes.map((node) => (node.id === id ? { ...node, locked: !node.locked } : node)),
       isDirty: true
     }));
   },
 
   updateNodeTransform: (id, patch) => {
-    const { nodes } = get();
+    const state = get();
+    const { nodes } = state;
     const nodeMap = buildNodeMap(nodes);
     const target = nodeMap.get(id);
     if (!target || isEffectivelyLocked(id, nodeMap)) {
@@ -404,6 +472,7 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
 
     const sanitized = sanitizeTransformPatch(target, patch);
     set({
+      ...buildHistoryPatch(state, `Transform ${target.name}`, `transform:${id}`),
       nodes: nodes.map((node) => (node.id === id ? { ...node, ...sanitized } : node)),
       isDirty: true
     });
@@ -411,7 +480,8 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
   },
 
   updateNodeMaterial: (id, patch) => {
-    const { nodes } = get();
+    const state = get();
+    const { nodes } = state;
     const nodeMap = buildNodeMap(nodes);
     const target = nodeMap.get(id);
     if (!target || target.kind === "group" || isEffectivelyLocked(id, nodeMap)) {
@@ -439,6 +509,7 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     };
 
     set({
+      ...buildHistoryPatch(state, `Style ${target.name}`, `material:${id}`),
       nodes: nodes.map((node) =>
         node.id === id && node.kind !== "group" ? { ...node, material: nextMaterial } : node
       ),
@@ -448,13 +519,15 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
   },
 
   clearAssetMaterial: (id) => {
-    const { nodes } = get();
+    const state = get();
+    const { nodes } = state;
     const nodeMap = buildNodeMap(nodes);
     const target = nodeMap.get(id);
     if (!target || target.kind !== "asset" || isEffectivelyLocked(id, nodeMap)) {
       return false;
     }
     set({
+      ...buildHistoryPatch(state, `Reset ${target.name} material`),
       nodes: nodes.map((node) => {
         if (node.id !== id || node.kind !== "asset") return node;
         const copy = { ...node };
@@ -476,6 +549,7 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     set((state) => {
       const prev = state.environment;
       return {
+        ...buildHistoryPatch(state, "Update environment", "environment"),
         environment: {
           backgroundColor:
             patch.backgroundColor && isValidHexColor(patch.backgroundColor)
@@ -505,17 +579,19 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
   applyEnvironmentPreset: (presetId) => {
     const preset = ENVIRONMENT_PRESETS.find((item) => item.id === presetId);
     if (!preset) return;
-    set({
+    set((state) => ({
+      ...buildHistoryPatch(state, `Apply mood ${preset.label}`),
       environment: cloneSceneEnvironment(preset.environment),
       lighting: cloneSceneLighting(preset.lighting),
       isDirty: true
-    });
+    }));
   },
 
   updateLighting: (patch) => {
     set((state) => {
       const prev = state.lighting;
       return {
+        ...buildHistoryPatch(state, "Update lighting", "lighting"),
         lighting: {
           ambient: patch.ambient
             ? {
@@ -625,6 +701,7 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       };
 
       return {
+        ...(markDirty ? buildHistoryPatch(state, "Update camera", "camera") : {}),
         camera: nextCamera,
         cameraSyncNonce: applyToViewport ? state.cameraSyncNonce + 1 : state.cameraSyncNonce,
         isDirty: markDirty ? true : state.isDirty
@@ -672,7 +749,9 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       }
     };
 
+    const state = get();
     set({
+      ...buildHistoryPatch(state, `Add ${preset.defaultName}`),
       nodes: [...nodes, newNode],
       selectedId: id,
       isDirty: true
@@ -684,7 +763,8 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     const asset = findCuratedAssetById(assetId);
     if (!asset) return null;
 
-    const { nodes, assetLoadStates } = get();
+    const state = get();
+    const { nodes, assetLoadStates } = state;
     const newNode = createPlacedAssetNode(nodes, {
       assetId: asset.id,
       name: asset.name,
@@ -697,6 +777,7 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     });
 
     set({
+      ...buildHistoryPatch(state, `Add ${asset.name}`),
       nodes: [...nodes, newNode],
       selectedId: newNode.id,
       isDirty: true,
@@ -709,7 +790,8 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
   },
 
   addGeneratedAssetNode: (asset) => {
-    const { nodes, assetLoadStates } = get();
+    const state = get();
+    const { nodes, assetLoadStates } = state;
     const newNode = createPlacedAssetNode(nodes, {
       assetId: asset.assetId,
       name: asset.name,
@@ -722,6 +804,7 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     });
 
     set({
+      ...buildHistoryPatch(state, `Add generated ${asset.name}`),
       nodes: [...nodes, newNode],
       selectedId: newNode.id,
       isDirty: true,
@@ -787,7 +870,9 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
               scale: [...source.scale]
             };
 
+      const state = get();
       set({
+        ...buildHistoryPatch(state, `Duplicate ${source.name}`),
         nodes: [...nodes, duplicate],
         selectedId: duplicateId,
         isDirty: true
@@ -869,7 +954,9 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     });
 
     const newRootId = idMap.get(source.id) ?? null;
+    const state = get();
     set({
+      ...buildHistoryPatch(state, `Duplicate ${source.name}`),
       nodes: [...nodes, ...clonedNodes],
       selectedId: newRootId,
       isDirty: true
@@ -878,9 +965,11 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
   },
 
   deleteNode: (id) => {
-    const { nodes, selectedId } = get();
+    const state = get();
+    const { nodes, selectedId } = state;
     const nodeMap = buildNodeMap(nodes);
-    if (!nodeMap.has(id) || isEffectivelyLocked(id, nodeMap)) {
+    const targetNode = nodeMap.get(id);
+    if (!targetNode || isEffectivelyLocked(id, nodeMap)) {
       return false;
     }
 
@@ -888,10 +977,11 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     const nextNodes = nodes.filter((node) => !idsToRemove.has(node.id));
     const nextSelectedId = selectedId && idsToRemove.has(selectedId) ? null : selectedId;
     const nextAssetLoadStates = Object.fromEntries(
-      Object.entries(get().assetLoadStates).filter(([nodeId]) => !idsToRemove.has(nodeId))
+      Object.entries(state.assetLoadStates).filter(([nodeId]) => !idsToRemove.has(nodeId))
     );
 
     set({
+      ...buildHistoryPatch(state, `Delete ${targetNode.name}`),
       nodes: nextNodes,
       selectedId: nextSelectedId,
       isDirty: true,
@@ -1061,6 +1151,7 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     }
 
     set((state) => ({
+      ...buildHistoryPatch(state, "Import JSON"),
       nodes: result.document.nodes,
       selectedId: result.document.selectedId,
       starterMode: result.document.starterMode,
@@ -1096,6 +1187,7 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     const nextNodes = createStarterSceneNodes(starterMode);
     clearRecoverySnapshot(sceneId);
     set((state) => ({
+      ...buildHistoryPatch(state, "Reset scene"),
       nodes: nextNodes,
       selectedId: starterMode === "blank" ? null : (nextNodes[1]?.id ?? null),
       environment: cloneSceneEnvironment(DEFAULT_SCENE_ENVIRONMENT),
@@ -1132,6 +1224,7 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     }
 
     set((prev) => ({
+      ...buildHistoryPatch(prev, `AI: ${result.record.summary}`),
       sceneName: result.nextState.sceneName,
       starterMode: result.nextState.starterMode,
       selectedId: result.nextState.selectedId,
@@ -1158,6 +1251,7 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
 
     const snap = targetEntry.snapshotBefore;
     set((prev) => ({
+      ...buildHistoryPatch(prev, "Revert AI edit"),
       sceneName: snap.sceneName,
       starterMode: snap.starterMode,
       selectedId: snap.selectedId,
@@ -1172,6 +1266,236 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       )
     }));
     return true;
+  },
+
+  undo: () => {
+    const state = get();
+    if (state.historyPast.length === 0) return false;
+    const entry = state.historyPast[state.historyPast.length - 1]!;
+    const currentSnapshot = captureSceneHistorySnapshot(state);
+    const nextFuture = [
+      ...state.historyFuture,
+      {
+        id: `redo-${Date.now().toString(36)}`,
+        label: entry.label,
+        timestamp: Date.now(),
+        snapshot: currentSnapshot
+      }
+    ];
+    const trimmedFuture =
+      nextFuture.length > MAX_HISTORY_DEPTH
+        ? nextFuture.slice(nextFuture.length - MAX_HISTORY_DEPTH)
+        : nextFuture;
+
+    set((prev) => ({
+      nodes: entry.snapshot.nodes,
+      selectedId: entry.snapshot.selectedId,
+      environment: cloneSceneEnvironment(entry.snapshot.environment),
+      lighting: cloneSceneLighting(entry.snapshot.lighting),
+      camera: cloneSceneCamera(entry.snapshot.camera),
+      cameraSyncNonce: prev.cameraSyncNonce + 1,
+      isDirty: true,
+      historyPast: prev.historyPast.slice(0, -1),
+      historyFuture: trimmedFuture
+    }));
+    return true;
+  },
+
+  redo: () => {
+    const state = get();
+    if (state.historyFuture.length === 0) return false;
+    const entry = state.historyFuture[state.historyFuture.length - 1]!;
+    const currentSnapshot = captureSceneHistorySnapshot(state);
+    const nextPast = appendHistoryEntry(state.historyPast, {
+      label: entry.label,
+      snapshot: currentSnapshot
+    });
+
+    set((prev) => ({
+      nodes: entry.snapshot.nodes,
+      selectedId: entry.snapshot.selectedId,
+      environment: cloneSceneEnvironment(entry.snapshot.environment),
+      lighting: cloneSceneLighting(entry.snapshot.lighting),
+      camera: cloneSceneCamera(entry.snapshot.camera),
+      cameraSyncNonce: prev.cameraSyncNonce + 1,
+      isDirty: true,
+      historyPast: nextPast,
+      historyFuture: prev.historyFuture.slice(0, -1)
+    }));
+    return true;
+  },
+
+  loadVersions: async () => {
+    const sceneId = get().sceneId;
+    const local = listLocalVersions(sceneId);
+    set({ isLoadingVersions: true, versions: local, versionError: null });
+
+    try {
+      const remoteVersions = await listProjectVersions(sceneId);
+      if (get().sceneId !== sceneId) return;
+      set({ versions: remoteVersions, isLoadingVersions: false, versionError: null });
+    } catch (error) {
+      if (get().sceneId !== sceneId) return;
+      if (
+        error instanceof ApiClientError &&
+        (error.status === 404 || error.isUnauthorized || error.isOfflineOrDbUnavailable)
+      ) {
+        set({ versions: local, isLoadingVersions: false, versionError: null });
+        return;
+      }
+      set({
+        isLoadingVersions: false,
+        versionError: error instanceof Error ? error.message : "Failed to load saved versions."
+      });
+    }
+  },
+
+  createVersionCheckpoint: async (label, kind = "manual") => {
+    const trimmed = label.trim() || `Checkpoint ${new Date().toLocaleTimeString()}`;
+    const { sceneId, sceneName, starterMode, selectedId, nodes, environment, lighting, camera } =
+      get();
+    const doc = serializeSceneDocument({
+      sceneId,
+      sceneName,
+      starterMode,
+      selectedId,
+      nodes,
+      environment,
+      lighting,
+      camera
+    });
+
+    set({ isSavingVersion: true, versionError: null });
+    const localSaved = saveLocalVersion(sceneId, trimmed, kind, doc);
+
+    try {
+      const apiScene = {
+        schemaVersion: doc.schemaVersion,
+        starterMode: doc.starterMode,
+        selectedId: doc.selectedId,
+        nodes: doc.nodes,
+        environment: doc.environment,
+        lighting: doc.lighting,
+        camera: doc.camera,
+        updatedAt: doc.updatedAt
+      };
+      // Ensure project record exists on backend before saving version snapshot
+      await upsertProject(sceneId, { name: doc.sceneName, scene: apiScene });
+      const created = await createProjectVersion(sceneId, {
+        label: trimmed,
+        kind,
+        scene: apiScene
+      });
+      const updatedVersions = await listProjectVersions(sceneId);
+      set({
+        versions: updatedVersions,
+        isSavingVersion: false,
+        versionError: null
+      });
+      return { ok: true, version: created };
+    } catch (error) {
+      set({ isSavingVersion: false });
+      if (
+        localSaved &&
+        error instanceof ApiClientError &&
+        (error.isUnauthorized || error.isOfflineOrDbUnavailable)
+      ) {
+        set({ versions: listLocalVersions(sceneId), versionError: null });
+        return { ok: true, version: localSaved };
+      }
+      const message = error instanceof Error ? error.message : "Unable to save version.";
+      set({ versionError: message });
+      return { ok: false, error: message };
+    }
+  },
+
+  restoreSceneVersion: async (versionId) => {
+    const state = get();
+    const { sceneId, sceneName, starterMode, selectedId, nodes, environment, lighting, camera } =
+      state;
+    const currentDoc = serializeSceneDocument({
+      sceneId,
+      sceneName,
+      starterMode,
+      selectedId,
+      nodes,
+      environment,
+      lighting,
+      camera
+    });
+    const targetVersion = state.versions.find((v) => v.versionId === versionId);
+
+    set({ isLoadingVersions: true, versionError: null });
+
+    if (targetVersion?.source === "local" || versionId.startsWith("lver-")) {
+      const outcome = restoreLocalVersionNonDestructive(sceneId, versionId, currentDoc);
+      if (!outcome) {
+        set({
+          isLoadingVersions: false,
+          versionError: "Saved local version could not be restored."
+        });
+        return { ok: false, error: "Saved local version could not be restored." };
+      }
+
+      set((prev) => ({
+        ...buildHistoryPatch(prev, `Restore "${targetVersion?.label ?? versionId}"`),
+        nodes: outcome.restoredDocument.nodes,
+        selectedId: outcome.restoredDocument.selectedId,
+        starterMode: outcome.restoredDocument.starterMode,
+        environment: cloneSceneEnvironment(outcome.restoredDocument.environment),
+        lighting: cloneSceneLighting(outcome.restoredDocument.lighting),
+        camera: cloneSceneCamera(outcome.restoredDocument.camera),
+        cameraSyncNonce: prev.cameraSyncNonce + 1,
+        isDirty: true,
+        versions: outcome.versions,
+        isLoadingVersions: false
+      }));
+      return { ok: true, backupLabel: outcome.backupSummary?.label };
+    }
+
+    try {
+      const restored = await restoreProjectVersion(sceneId, versionId);
+      const validated = validateSceneDocument({
+        schemaVersion: restored.project.scene.schemaVersion,
+        sceneId: restored.project.projectId,
+        sceneName: restored.project.name,
+        starterMode: restored.project.scene.starterMode,
+        updatedAt: restored.project.updatedAt,
+        selectedId: restored.project.scene.selectedId,
+        nodes: restored.project.scene.nodes,
+        environment: restored.project.scene.environment,
+        lighting: restored.project.scene.lighting,
+        camera: restored.project.scene.camera
+      });
+
+      if (!validated.ok) {
+        set({ isLoadingVersions: false, versionError: validated.error });
+        return { ok: false, error: validated.error };
+      }
+
+      const nextVersions = await listProjectVersions(sceneId);
+      set((prev) => ({
+        ...buildHistoryPatch(prev, `Restore "${targetVersion?.label ?? versionId}"`),
+        nodes: validated.document.nodes,
+        selectedId: validated.document.selectedId,
+        starterMode: validated.document.starterMode,
+        environment: cloneSceneEnvironment(validated.document.environment),
+        lighting: cloneSceneLighting(validated.document.lighting),
+        camera: cloneSceneCamera(validated.document.camera),
+        cameraSyncNonce: prev.cameraSyncNonce + 1,
+        isDirty: false,
+        syncTarget: "backend",
+        lastSavedAt: validated.document.updatedAt,
+        versions: nextVersions,
+        isLoadingVersions: false,
+        versionError: null
+      }));
+      return { ok: true, backupLabel: restored.backupVersion.label };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unable to restore scene version.";
+      set({ isLoadingVersions: false, versionError: message });
+      return { ok: false, error: message };
+    }
   },
 
   clearStorageError: () => {

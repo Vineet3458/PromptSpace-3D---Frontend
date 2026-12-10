@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   CheckCircle2,
   Download,
+  History,
   Loader2,
   Redo2,
   RotateCcw,
@@ -26,6 +27,7 @@ import { MaterialInspector } from "../features/properties/MaterialInspector";
 import { SceneSettingsInspector } from "../features/properties/SceneSettingsInspector";
 import { SpatialValidationPanel } from "../features/properties/SpatialValidationPanel";
 import { TransformInspector } from "../features/properties/TransformInspector";
+import { VersionHistoryPanel } from "../features/properties/VersionHistoryPanel";
 import { ViewportToolbar } from "../features/viewport/ViewportToolbar";
 import { SAMPLE_PROJECTS } from "../lib/sampleData";
 import { buildNodeMap, isEffectivelyLocked } from "../lib/sceneGraph";
@@ -38,7 +40,7 @@ const ViewportCanvas = lazy(() =>
 );
 
 type MobileTab = "viewport" | "outliner" | "properties" | "assistant";
-type InspectorTab = "object" | "scene" | "spatial";
+type InspectorTab = "object" | "scene" | "spatial" | "versions";
 
 /**
  * Desktop-first dark 3D editor shell with live React Three Fiber viewport,
@@ -77,6 +79,12 @@ export function EditorShellPage() {
   const assetLoadStates = useSceneStore((state) => state.assetLoadStates);
   const camera = useSceneStore((state) => state.camera);
   const updateCamera = useSceneStore((state) => state.updateCamera);
+  const historyPast = useSceneStore((state) => state.historyPast);
+  const historyFuture = useSceneStore((state) => state.historyFuture);
+  const versions = useSceneStore((state) => state.versions);
+  const undo = useSceneStore((state) => state.undo);
+  const redo = useSceneStore((state) => state.redo);
+  const loadVersions = useSceneStore((state) => state.loadVersions);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [mobileTab, setMobileTab] = useState<MobileTab>("viewport");
@@ -101,12 +109,43 @@ export function EditorShellPage() {
     void loadRemoteScene(targetSceneId).finally(() => {
       if (!cancelled) {
         setSceneHydratedKey(hydrationKey);
+        void loadVersions();
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [initializeScene, loadRemoteScene, projectId, projectTitle, starterMode]);
+  }, [initializeScene, loadRemoteScene, loadVersions, projectId, projectTitle, starterMode]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      const key = event.key.toLowerCase();
+      if (key === "z" && !event.shiftKey) {
+        if (undo()) {
+          event.preventDefault();
+        }
+      } else if ((key === "z" && event.shiftKey) || key === "y") {
+        if (redo()) {
+          event.preventDefault();
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [undo, redo]);
 
   useEffect(() => {
     const targetSceneId = projectId ?? "default-studio";
@@ -328,8 +367,13 @@ export function EditorShellPage() {
           <Button
             size="sm"
             variant="ghost"
-            disabled
-            title="Undo arrives in Step 15"
+            disabled={historyPast.length === 0}
+            onClick={() => undo()}
+            title={
+              historyPast.length > 0
+                ? `Undo: ${historyPast[historyPast.length - 1]?.label} (Ctrl+Z)`
+                : "Nothing to undo (Ctrl+Z)"
+            }
             icon={<Undo2 className="h-3.5 w-3.5" />}
           >
             Undo
@@ -337,11 +381,28 @@ export function EditorShellPage() {
           <Button
             size="sm"
             variant="ghost"
-            disabled
-            title="Redo arrives in Step 15"
+            disabled={historyFuture.length === 0}
+            onClick={() => redo()}
+            title={
+              historyFuture.length > 0
+                ? `Redo: ${historyFuture[historyFuture.length - 1]?.label} (Ctrl+Shift+Z)`
+                : "Nothing to redo (Ctrl+Shift+Z)"
+            }
             icon={<Redo2 className="h-3.5 w-3.5" />}
           >
             Redo
+          </Button>
+          <Button
+            size="sm"
+            variant={inspectorTab === "versions" ? "secondary" : "ghost"}
+            onClick={() => {
+              setInspectorTab("versions");
+              setMobileTab("properties");
+            }}
+            title="Open scene version checkpoints and restore history"
+            icon={<History className="h-3.5 w-3.5" />}
+          >
+            Versions{versions.length > 0 ? ` (${versions.length})` : ""}
           </Button>
           <span
             className="mx-1 hidden h-4 w-px bg-surface-700 sm:inline-block"
@@ -582,6 +643,17 @@ export function EditorShellPage() {
                   </span>
                 )}
               </button>
+              <button
+                type="button"
+                onClick={() => setInspectorTab("versions")}
+                className={`cursor-pointer rounded px-2 py-0.5 text-[11px] font-medium ${
+                  inspectorTab === "versions"
+                    ? "bg-surface-800 text-accent-400"
+                    : "text-ink-secondary hover:text-ink-primary"
+                }`}
+              >
+                Versions
+              </button>
             </div>
           </div>
 
@@ -590,6 +662,8 @@ export function EditorShellPage() {
               <SceneSettingsInspector />
             ) : inspectorTab === "spatial" ? (
               <SpatialValidationPanel />
+            ) : inspectorTab === "versions" ? (
+              <VersionHistoryPanel />
             ) : !selectedNode ? (
               <EmptyState
                 title="No object selected"
